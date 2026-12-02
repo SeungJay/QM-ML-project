@@ -15,6 +15,23 @@ import warnings
 import numpy as np
 
 
+def _parse_values(text: str) -> np.ndarray:
+    """Whitespace-separated floats -> 1D array.
+
+    On a token it cannot read, older NumPy stops and returns what it parsed so
+    far, newer NumPy raises ValueError; both come back as a short array here
+    (empty for the latter), so the caller can tell the parse was incomplete.
+    """
+    with warnings.catch_warnings():
+        # np.fromstring(sep=...) is deprecated but remains the fastest
+        # low-memory text->array parser; no equivalent replacement.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            return np.fromstring(text, sep=" ")  # C-speed parse
+        except ValueError:
+            return np.empty(0)
+
+
 @dataclass
 class Cube:
     """A parsed cube file.
@@ -94,11 +111,19 @@ class Cube:
                 positions[a] = [float(tok[2]), float(tok[3]), float(tok[4])]
 
             n_total = int(grid[0] * grid[1] * grid[2])
-            with warnings.catch_warnings():
-                # np.fromstring(sep=...) is deprecated but remains the fastest
-                # low-memory text->array parser; no equivalent replacement.
-                warnings.simplefilter("ignore", DeprecationWarning)
-                values = np.fromstring(fp.read(), sep=" ")  # C-speed parse
+            text = fp.read()
+
+        values = _parse_values(text)
+        if values.size < n_total:
+            # Fixed-width Fortran output (e.g. CP2K 2026, 6E13.5) glues a
+            # negative value onto the previous one: "0.25225E-002-0.15131E-001".
+            # fscanf in the old C tools split these; sep=" " does not, so
+            # put a space before every '-' that directly follows a digit
+            # (an exponent sign follows 'E', so it is left alone).
+            for d in "0123456789":
+                text = text.replace(d + "-", d + " -")
+            values = _parse_values(text)
+        del text
 
         values = values[:n_total]
         if values.size != n_total:

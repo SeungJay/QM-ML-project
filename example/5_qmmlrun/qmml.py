@@ -165,12 +165,14 @@ cp2k_e_file     = cfg["cp2k_e_file"]
 def qmml_tool(name):
     """Full path of a QMML console script (installed by "pip install ." in the repo).
 
-    Looks on PATH first, then next to this Python (venv / conda) and in the
-    user script dir (pip install --user -> ~/.local/bin), which a batch job
-    run with --export=none often does not have on PATH."""
+    Looks next to the Python running this script first (its venv / conda
+    env -- the QMML installed for this Python), then in the user script dir
+    (pip install --user -> ~/.local/bin, often not on PATH in a batch job run
+    with --export=none), and only then on PATH.  PATH comes last so an older
+    QMML elsewhere on PATH cannot shadow the one this Python imports."""
     dirs = [os.path.dirname(sys.executable),
             os.path.join(site.getuserbase(), "bin")]
-    path = shutil.which(name) or shutil.which(name, path=os.pathsep.join(dirs))
+    path = shutil.which(name, path=os.pathsep.join(dirs)) or shutil.which(name)
     if path is None:
         sys.exit(f"ERROR: '{name}' not found. Install the QMML package for "
                  f"this Python ({sys.executable}): run 'pip install --user .' "
