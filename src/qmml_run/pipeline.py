@@ -25,6 +25,7 @@ from __future__ import annotations
 from cubetools import Cube
 from cubetools.operations import (
     add as _add, subtract as _sub, multiply as _mul, sigmoid_profile as _sig,
+    stepfunction_profile as _step,
 )
 from cubetools.dipole import dipole_correction as _dipc
 from cubetools.average import save_planar_average as _save_avg
@@ -57,6 +58,13 @@ def cube_sigmoid(infile: str, target, z_ini, z_fin, steepness,
     """z_sig.cube = sigmoid ramp along z. Mirrors ``cube_sigmoid``."""
     _sig(Cube.from_file(infile), float(target), float(z_ini), float(z_fin),
          float(steepness)).to_file(out, comment=_RESCALE)
+    return out
+
+
+def cube_step(infile: str, target, z_step, out: str = "z_sig.cube") -> str:
+    """z_sig.cube = sharp step along z at ``z_step``. Mirrors ``cube_step``."""
+    _step(Cube.from_file(infile), float(target), float(z_step)).to_file(
+        out, comment=_RESCALE)
     return out
 
 

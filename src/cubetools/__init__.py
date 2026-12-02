@@ -11,7 +11,7 @@ and the QM/ML driver in :mod:`qmml_run`.
 from __future__ import annotations
 
 from .cube import Cube
-from .operations import add, subtract, multiply, sigmoid_profile
+from .operations import add, subtract, multiply, sigmoid_profile, stepfunction_profile
 from .dipole import dipole_correction
 from .average import planar_average, save_planar_average
 
@@ -23,6 +23,7 @@ __all__ = [
     "subtract",
     "multiply",
     "sigmoid_profile",
+    "stepfunction_profile",
     "dipole_correction",
     "planar_average",
     "save_planar_average",

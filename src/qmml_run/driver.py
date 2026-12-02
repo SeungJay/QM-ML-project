@@ -10,9 +10,9 @@ Your ``qmml.py`` becomes just configuration plus a run call::
     from qmml_run import Config, run
 
     cfg = Config(
-        steepness=0.4,
+        bias_profile="step",  # default; "sigmoid" also needs steepness=...
         anode_z_pos=...,      # bohr
-        cathod_z_pos=...,     # bohr
+        cathod_z_pos=...,     # bohr (step sits midway unless z_step_pos is set)
         anode_grid=...,
         cathode_grid=...,
         runstep=100,
@@ -61,10 +61,12 @@ class Config:
 
     # potentiostat
     potentiostat: bool = True
-    steepness: float = None        # ~0.4 recommended
+    bias_profile: str = "step"     # "step" (sharp step) or "sigmoid" (smooth ramp)
     anode_z_pos: float = None      # bohr
     cathod_z_pos: float = None     # bohr
-    prefactor: float = 1.0         # scales the sigmoidal function
+    z_step_pos: float = None       # step: bohr; None -> (anode_z_pos + cathod_z_pos) / 2
+    steepness: float = None        # sigmoid only; ~0.4 recommended
+    prefactor: float = 1.0         # scales the applied bias profile
 
     # potential-difference reading
     anode_grid: int = None         # vacuum grid index at anode
@@ -90,6 +92,24 @@ class Config:
 # --------------------------------------------------------------------------
 # Helper functions
 # --------------------------------------------------------------------------
+def step_position(cfg: Config) -> float:
+    """z of the step (bohr): z_step_pos, or midway between the electrodes."""
+    if cfg.z_step_pos is not None:
+        return cfg.z_step_pos
+    return (cfg.anode_z_pos + cfg.cathod_z_pos) / 2.0
+
+
+def write_bias_profile(cfg: Config, amp_Ha: float, template="MDpot.cube"):
+    """Write z_sig.cube: the bias profile of amplitude amp_Ha (Hartree)."""
+    if cfg.bias_profile == "step":
+        cube.cube_step(template, amp_Ha, step_position(cfg))
+    elif cfg.bias_profile == "sigmoid":
+        cube.cube_sigmoid(template, amp_Ha, cfg.anode_z_pos, cfg.cathod_z_pos,
+                          cfg.steepness)
+    else:
+        raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
+                         f"not {cfg.bias_profile!r}")
+
 def run_lammps(cfg: Config, input_file, cycle):
     subprocess.run(
         [cfg.mpirun, cfg.lmp_executable, "-in", input_file],
@@ -188,6 +208,20 @@ def save_last_cycle(cycle):
 # --------------------------------------------------------------------------
 def run(cfg: Config):
     """Run the full QM/ML cycle loop using the given configuration."""
+
+    # fail now on a bad bias setting, not after the first CP2K run
+    if cfg.potentiostat:
+        if cfg.bias_profile not in ("step", "sigmoid"):
+            raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
+                             f"not {cfg.bias_profile!r}")
+        if cfg.bias_profile == "step" and cfg.z_step_pos is None and (
+                cfg.anode_z_pos is None or cfg.cathod_z_pos is None):
+            raise ValueError("step bias: set z_step_pos, or anode_z_pos and "
+                             "cathod_z_pos (the step goes midway)")
+        if cfg.bias_profile == "sigmoid" and None in (
+                cfg.steepness, cfg.anode_z_pos, cfg.cathod_z_pos):
+            raise ValueError("sigmoid bias: set steepness, anode_z_pos and "
+                             "cathod_z_pos")
 
     directories = ["trj", "txt", "cube", "restart", "avg",
                    "lammps_log", "cp2k_log", "last_cycle"]
@@ -391,9 +425,10 @@ def run(cfg: Config):
                     message = f"del_phi0: {cfg.del_phi_0 :.5f} V, del_phi: {del_phi * Ha2eV :.5f} V, deviates: {net_phi * Ha2eV :.5f} V, will_apply: {sum_net_phi * Ha2eV :.5f} V  \n"
                     with open('QMMLoutput.txt', 'a') as f:
                         f.write(message)
-                    # MDpot.cube is only read for its header; the sigmoid
-                    # potential compensates the deviated potential (potentiostat)
-                    cube.cube_sigmoid("MDpot.cube", cfg.prefactor * sum_net_phi, cfg.anode_z_pos, cfg.cathod_z_pos, cfg.steepness)
+                    # MDpot.cube is only read for its header; the step (or
+                    # sigmoid) potential compensates the deviated potential
+                    # (potentiostat)
+                    write_bias_profile(cfg, cfg.prefactor * sum_net_phi)
                     cube.cube_add("z_sig.cube", "MDpot.cube")
                     subprocess.run(["mv", "add.cube", "pot.cube"], check=True)
                     cube.cube_avg("z_sig.cube", 3)

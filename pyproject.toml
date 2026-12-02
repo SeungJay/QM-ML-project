@@ -40,6 +40,7 @@ cube_add = "cubetools.cli:cube_add_main"
 cube_sub = "cubetools.cli:cube_sub_main"
 cube_multi = "cubetools.cli:cube_multi_main"
 cube_sigmoid = "cubetools.cli:cube_sigmoid_main"
+cube_step = "cubetools.cli:cube_step_main"
 cube_avg = "cubetools.cli:cube_avg_main"
 dipc = "cubetools.cli:dipc_main"
 

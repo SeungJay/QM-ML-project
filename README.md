@@ -13,7 +13,7 @@ The distribution `QMML` installs four independently importable packages:
 | package | what it does | import |
 |---|---|---|
 | `dataprep` | AIMD frame selection, DFT extraction, `.data` (RuNNer/n2p2) I/O, CP2K coulomb calc, charge decoupling, n2p2 committee training | `from dataprep import ...` |
-| `cubetools` | Gaussian-cube I/O + arithmetic, sigmoid, dipole correction, planar average | `from cubetools import ...` |
+| `cubetools` | Gaussian-cube I/O + arithmetic, step-function / sigmoid bias profiles, dipole correction, planar average | `from cubetools import ...` |
 | `poisson` | `chg2pot` Poisson solver (charge density → potential) | `from poisson import chg2pot` |
 | `qmml_run` | in-process cube `pipeline` + the LAMMPS/CP2K QM/ML driver (`Config`, `run`) | `from qmml_run import ...` |
 
@@ -38,14 +38,16 @@ standalone.
       │   n2p2 committee (short-range, non-ES target); ES re-added by mean-field
       │   coupling at run time. Uses the bundled n2p2 tools.
       ▼
- 5  QM/ML run           run(Config(...))            [example/5_qmml_run/]
+ 5  QM/ML run           qmml.py + run.pbs           [example/5_qmmlrun/]
+          constant applied bias as a STEP-FUNCTION potential between the
+          electrodes (or run(Config(...)) from the qmml_run package)
 ```
 
-Example scripts for every step are in `example/` (see `example/README.md`).
+Example scripts for every step are in `example/`, one numbered folder per stage.
 CP2K MD and DFT are executed via `run_aimd()` / `run_singlepoints()`, which
 launch CP2K through the `ProcessLauncher` (`mode="srun"`/`"mpirun"`). Run them
-**inside a SLURM allocation** — a one-line `sbatch` wrapper is shown in
-`example/README.md`.
+**inside a SLURM allocation** — `example/5_qmmlrun/run.pbs` is an `sbatch`
+script you can adapt.
 
 ## Install
 
@@ -56,7 +58,9 @@ pip install .             # installs the Python packages (numpy, scipy pulled in
 ```
 
 `pip install .` installs the four Python packages only (`dataprep`, `cubetools`,
-`poisson`, `qmml_run`) and the cube CLIs (`chg2pot`, `cube_add`, …). The two
+`poisson`, `qmml_run`) and the cube CLIs (`cube_step`, `chg2pot`, `cube_add`, …).
+On a cluster, install into the Python your jobs use (e.g. after
+`module load cray-python`), with `pip install --user .` if you have no venv. The two
 external programs are set up separately (next section); the LAMMPS source lives
 in the cloned repo, so cloning (not just `pip install`) is the intended route.
 
@@ -66,7 +70,7 @@ Repository layout:
 QM-ML-project/
 ├── src/                              Python packages (installed by pip)
 │   ├── dataprep/  cubetools/  poisson/  qmml_run/
-├── example/                          run_*.py scripts
+├── example/                          one folder per stage (1_… to 5_qmmlrun/)
 ├── n2p2-v2.1.3-committee-nnp-extpot/ LAMMPS source — build with its README (`make`)
 ├── pyproject.toml   README.md
 ```
@@ -317,8 +321,8 @@ the LAMMPS input. It is resumable — members already trained are skipped. See
 
 ### Example scripts
 
-Example scripts are in `example/`, one numbered folder per stage (see
-`example/README.md`). Edit the settings at the top of each and run with `python`.
+Example scripts are in `example/`, one numbered folder per stage. Edit the
+settings at the top of each and run with `python`.
 
 ---
 
@@ -326,7 +330,7 @@ Example scripts are in `example/`, one numbered folder per stage (see
 
 ```python
 from cubetools import Cube, add, subtract, multiply, \
-    sigmoid_profile, dipole_correction, planar_average
+    stepfunction_profile, sigmoid_profile, dipole_correction, planar_average
 from poisson import chg2pot
 
 chg = Cube.from_file("chgden.cube")    # Cube with .data as an (n0,n1,n2) ndarray
@@ -336,9 +340,28 @@ pot.to_file("pot.cube")
 z, avg = planar_average(pot, axis=2)    # planar-averaged profile along z
 added  = add(Cube.from_file("a.cube"), Cube.from_file("b.cube"))
 corr   = dipole_correction(chg, axis=2, position=120)
+
+bias = stepfunction_profile(pot, final_value=1.0 / 27.211386245988,  # 1 V in Ha
+                            z_step=21.1)                              # bohr
 ```
 
 `Cube.data` is a plain NumPy array, so custom operations are one-liners.
+
+### Bias profiles: step function (default) and sigmoid
+
+The applied bias is a potential that depends only on z (constant over x, y),
+added to the electrolyte potential before it is handed to CP2K. Two shapes:
+
+| function | CLI | shape |
+|---|---|---|
+| `stepfunction_profile(cube, final_value, z_step)` | `cube_step` | **sharp step** at `z_step`: 0 below, `final_value` above (`final_value/2` exactly on it) |
+| `sigmoid_profile(cube, final_value, z_ini, z_fin, steepness)` | `cube_sigmoid` | smooth ramp centred at `(z_ini+z_fin)/2` |
+
+The **step function is the recommended choice** and what the example and the
+driver use by default. Put the step in the electrolyte, midway between the
+electrodes: `z_step = (anode_z_pos + cathod_z_pos) / 2`. It is the
+`steepness -> inf` limit of the sigmoid, so it has no width parameter to tune.
+`z` is in bohr and `final_value` in Hartree (volts / 27.211386245988).
 
 ### Command-line tools
 
@@ -350,6 +373,7 @@ Same arguments and default output filenames as the original C/C++ binaries:
 | `cube_add` | `cube_add a.cube b.cube` | `add.cube` |
 | `cube_sub` | `cube_sub a.cube b.cube` | `subtracted.cube` |
 | `cube_multi` | `cube_multi a.cube 2.0` | `multiplied.cube` |
+| `cube_step` | `cube_step a.cube target z_step` | `z_sig.cube` |
 | `cube_sigmoid` | `cube_sigmoid a.cube target z_ini z_fin steepness` | `z_sig.cube` |
 | `cube_avg` | `cube_avg a.cube dir[1\|2\|3]` | `cube.{x,y,z}.avg` |
 | `dipc` | `dipc chgden.cube dir[1\|2\|3] position` | `dipc.cube` |
@@ -370,26 +394,59 @@ corr.to_file("final.cube")                           # text only when needed
 
 # QM/ML driver (`qmml_run`)
 
-The constant-potential LAMMPS + CP2K cycle loop. `qmml_run.pipeline` provides
-in-process replacements for the cube binaries (same output filenames), so the
-driver needs no compiled cube tools. `example/5_qmml_run/run_qmml.py` is just configuration:
+The constant-potential LAMMPS + CP2K cycle loop. The applied bias is a
+**step-function** potential between the electrodes (see
+[Bias profiles](#bias-profiles-step-function-default-and-sigmoid)). LAMMPS and
+CP2K run as subprocesses; every cube operation uses the QMML tools, so no
+compiled cube binaries are needed.
+
+### The example script: `example/5_qmmlrun/`
+
+`qmml.py` is the ready-to-run driver: a **constant applied bias** (`fixed_bias_V`,
+no feedback) as a step at `z_step_pos`, chained through short SLURM jobs by
+`run.pbs`. It calls the pip-installed CLIs (`cube_step`, `cube_add`, `dipc`,
+`chg2pot`, …), found on `PATH`, next to the running Python, or in
+`~/.local/bin` (`pip install --user`) — a job submitted with `--export=none`
+still finds them.
+
+1. Install QMML into the Python the job uses (see [Install](#install)).
+2. Copy `example/5_qmmlrun/` to your run directory and fill in the values marked
+   `CHECK` in `qmml.py`:
+   - `lmp_executable`, `cp2k_executable` — paths on your machine
+   - `max_cycles`, `runstep`
+   - `fixed_bias_V` — applied bias (V)
+   - `anode_grid`, `cathode_grid` — grid indices where the potential plateaus are read
+   - `anode_z_pos`, `cathod_z_pos` (bohr) — the step goes midway,
+     `z_step_pos = (anode_z_pos + cathod_z_pos) / 2`
+3. Adapt the `#SBATCH` lines and module loads in `run.pbs`, then `sbatch run.pbs`.
+
+Each cycle the step profile (built once per run, `bias_step.cube`) is added to
+`MDpot.cube` and handed to CP2K as `pot.cube`; the resulting potential
+difference is only measured and logged to `QMMLoutput.txt`.
+
+### The package API: `Config` / `run`
+
+`qmml_run.run` is the same cycle loop as a library call, with a **potentiostat**
+(feedback that adjusts the bias towards a target `del_phi_0`). It also uses the
+step function by default:
 
 ```python
 from qmml_run import Config, run
 
 cfg = Config(
     mpirun="srun", lmp_executable="...", cp2k_executable="cp2k.popt",
-    steepness=0.4, anode_z_pos=..., cathod_z_pos=...,
+    bias_profile="step",                 # default; "sigmoid" also needs steepness=0.4
+    anode_z_pos=..., cathod_z_pos=...,   # bohr; step midway unless z_step_pos=... is set
     anode_grid=..., cathode_grid=...,
     runstep=100, heatstep=30000, savecube=1000, saverestart=100,
-    max_cycles=10000, del_phi_0=...,
+    max_cycles=10000, del_phi_0=...,     # target potential difference (V)
 )
 run(cfg)
 ```
 
-Run with `python example/5_qmml_run/run_qmml.py` after filling in the values marked `REPLACE`.
-Only the cube post-processing runs in-process; LAMMPS and CP2K stay as
-subprocesses.
+Only the cube post-processing runs in-process (`qmml_run.pipeline`); LAMMPS and
+CP2K stay as subprocesses. A bad bias setting (unknown `bias_profile`, missing
+positions, or a sigmoid without `steepness`) is rejected before the first cycle.
 
 You can also call the pipeline directly:
 
@@ -398,5 +455,6 @@ from qmml_run import pipeline as cube
 cube.cube_multi("v_hartree.cube", 2)   # -> multiplied.cube
 cube.dipc("MDrho.cube", 3, 10)         # -> dipc.cube
 cube.chg2pot("dipc.cube", 3)           # -> pot.cube
+cube.cube_step("pot.cube", 0.0367, 21.1)  # -> z_sig.cube (step at 21.1 bohr)
 cube.cube_avg("MDpot.cube", 3)         # -> cube.z.avg
 ```

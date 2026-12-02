@@ -9,7 +9,16 @@ run.pbs); if the stage probably will not fit, it exits with code 99 and
 run.pbs resubmits itself.  The next job resumes from qmml.progress.json, so
 the resume point is no longer set by hand.
 
+The cube tools (cube_add, cube_sub, cube_multi, cube_avg, cube_step, dipc,
+chg2pot) come from the QMML package -- install it once, in the same Python
+that runs this script (e.g. after "module load cray-python"):
+
+    cd QM-ML-project && pip install --user .     # from the cloned repo
+
+Only LAMMPS and CP2K are external programs (lmp_executable, cp2k_executable).
+
 BEFORE YOU SUBMIT, SET THESE (search for "CHECK:"):
+  0. lmp_executable, cp2k_executable           -- paths on your machine
   1. max_cycles, runstep
   2. fixed_bias_V                              -- applied bias, volts
   3. anode_grid, cathode_grid                  -- plateau read points
@@ -22,24 +31,41 @@ measured (post-SCF diagnostic) and logged.
 
 import os
 import sys
+import shutil
+import site
 import subprocess
 
 mpirun="srun"
 #lmp_executable="/work/e05/e05/jay/0.programs/DFT-CES/DFT-CES_MD/lammps-11Aug17/src/lmp_mpi"
-lmp_executable="/work/e05/e05/jay/0.programs/n2p2-committee-nnp/bin/lmp_mpi"
-cp2k_executable="/work/e05/e05/jay/0.programs/cp2k-9.1/exe/ARCHER2/cp2k.popt"
+lmp_executable="/work/e05/e05/jay/0.programs/n2p2-committee-nnp/bin/lmp_mpi"  # CHECK
+cp2k_executable="/work/e05/e05/jay/0.programs/cp2k-9.1/exe/ARCHER2/cp2k.popt"  # CHECK
 lammpsInput="base.in.lammps"
 cp2kInput="base.cp2k.in"
 cp2k_V_file="confined-NaClWatCarb-revPBE-D3-V_hartree.cube-v_hartree-1_0.cube"
 cp2k_e_file="confined-NaClWatCarb-revPBE-D3-Val_den.cube-ELECTRON_DENSITY-1_0.cube"
 
-cube_multi="/work/e05/e05/jay/script/cube_multi"
-cube_add="/work/e05/e05/jay/script/cube_add"
-cube_sub="/work/e05/e05/jay/script/cube_sub"
-cube_avg="/work/e05/e05/jay/script/cube_avg"
-chg2pot="/work/e05/e05/jay/0.programs/poisson/chg2pot"
+def qmml_tool(name):
+    """Full path of a QMML console script (installed by "pip install ." in the repo).
 
-dipc2="/work/e05/e05/jay/0.programs/poisson/dipc2"
+    Looks on PATH first, then next to this Python (venv / conda) and in the
+    user script dir (pip install --user -> ~/.local/bin), which a batch job
+    run with --export=none often does not have on PATH."""
+    dirs = [os.path.dirname(sys.executable),
+            os.path.join(site.getuserbase(), "bin")]
+    path = shutil.which(name) or shutil.which(name, path=os.pathsep.join(dirs))
+    if path is None:
+        sys.exit(f"ERROR: '{name}' not found. Install the QMML package for "
+                 f"this Python ({sys.executable}): run 'pip install --user .' "
+                 f"in the cloned QM-ML-project repo")
+    return path
+
+cube_multi = qmml_tool("cube_multi")
+cube_add   = qmml_tool("cube_add")
+cube_sub   = qmml_tool("cube_sub")
+cube_avg   = qmml_tool("cube_avg")
+chg2pot    = qmml_tool("chg2pot")
+
+dipc2      = qmml_tool("dipc")   # Python port of the old dipc2 (same args)
 dipc_dir="3"
 dipc_grid="10" # mannually set (don't need to be matched with cp2k dipc)
 cp2k_dipc_pos = 0.0 # mannually set (dipole position for CP2K; Angstrom units)
@@ -52,7 +78,7 @@ d_dipc_pos = 0.01 # mannually set (step size for dipole correction position; Ang
 # STEP-FUNCTION PROFILE.  cube_step takes (cube, amp_Ha, z_step) and writes
 # the profile to z_sig.cube (renamed to bias_step.cube, built once per run).
 # The step sits midway between the electrodes.
-cube_sig="/work/e05/e05/jay/script/cube_step"
+cube_sig = qmml_tool("cube_step")
 anode_z_pos = 14.78 # bohr units
 cathod_z_pos = 27.42 # bohr units
 z_step_pos   = (anode_z_pos + cathod_z_pos) / 2.0   # = 21.1 bohr
@@ -213,10 +239,9 @@ def check_cp2k_dipole(output_file):
 def check_cube(path, ref):
     """Guard against a truncated cube.
 
-    cube_add / cube_sigmoid / chg2pot / dipc2 all write with fprintf and never
-    check fprintf or fclose, so a short write (quota or ENOSPC) leaves a
-    half-written cube and the tool still exits 0 -- subprocess check=True
-    cannot see it.  CP2K then dies much later with
+    A short write (quota or ENOSPC) can leave a half-written cube -- the old
+    C tools (cube_add / cube_sigmoid / chg2pot / dipc2) even exited 0 when that
+    happened, so subprocess check=True could not see it.  CP2K then dies much later with
     "Bad value during floating point read".  Catch it here instead.
     """
     if not os.path.exists(path):

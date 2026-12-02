@@ -1,7 +1,7 @@
 """Command-line entry points, preserving the original tools' usage.
 
 Console scripts (installed via pyproject):
-    cube_add   cube_sub   cube_multi   cube_sigmoid   cube_avg   dipc
+    cube_add   cube_sub   cube_multi   cube_sigmoid   cube_step   cube_avg   dipc
 
 (The ``chg2pot`` console script lives in the ``poisson`` package.)
 
@@ -88,6 +88,27 @@ def cube_sigmoid_main(argv=None) -> int:
         z_ini=float(argv[2]),
         z_fin=float(argv[3]),
         steepness=float(argv[4]),
+    )
+    out.to_file("z_sig.cube")
+    print("### New cubefile has been saved as z_sig.cube")
+    return 0
+
+
+def cube_step_main(argv=None) -> int:
+    """Sharp step profile along z. Mirrors the ``cube_step`` tool.
+
+    Writes ``z_sig.cube`` (same name as ``cube_sigmoid``), so it is a drop-in
+    replacement for the sigmoid in scripts that rename that file.
+    """
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) < 3:
+        print("Usage: cube_step cubefile target_pot z_step")
+        return 0
+    a = Cube.from_file(argv[0])
+    out = operations.stepfunction_profile(
+        a,
+        final_value=float(argv[1]),
+        z_step=float(argv[2]),
     )
     out.to_file("z_sig.cube")
     print("### New cubefile has been saved as z_sig.cube")
