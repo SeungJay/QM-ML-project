@@ -3,7 +3,7 @@
 A QM/ML electrochemistry toolkit: build training data from DFT, and run
 constant-potential QM/ML (MLFF + on-the-fly electrostatics) simulations.
 
-It is a dependency-light (numpy + scipy) reimplementation of an older
+It is a dependency-light (numpy + scipy + pyyaml) reimplementation of an older
 `aml` + C/C++ toolchain — **no compilation, no FFTW, no `cp2k_input_tools`**.
 
 ## Packages
@@ -54,7 +54,7 @@ script you can adapt.
 ```bash
 git clone https://github.com/SeungJay/QM-ML-project.git
 cd QM-ML-project
-pip install .             # installs the Python packages (numpy, scipy pulled in)
+pip install .             # installs the Python packages (numpy, scipy, pyyaml pulled in)
 ```
 
 `pip install .` installs the four Python packages only (`dataprep`, `cubetools`,
@@ -404,21 +404,79 @@ compiled cube binaries are needed.
 
 `qmml.py` is the ready-to-run driver: a **constant applied bias** (`fixed_bias_V`,
 no feedback) as a step at `z_step_pos`, chained through short SLURM jobs by
-`run.pbs`. It calls the pip-installed CLIs (`cube_step`, `cube_add`, `dipc`,
+`run.pbs`. **All settings are in `input.yaml`** — you edit only that file, never
+the script. It calls the pip-installed CLIs (`cube_step`, `cube_add`, `dipc`,
 `chg2pot`, …), found on `PATH`, next to the running Python, or in
 `~/.local/bin` (`pip install --user`) — a job submitted with `--export=none`
 still finds them.
 
 1. Install QMML into the Python the job uses (see [Install](#install)).
-2. Copy `example/5_qmmlrun/` to your run directory and fill in the values marked
-   `CHECK` in `qmml.py`:
-   - `lmp_executable`, `cp2k_executable` — paths on your machine
-   - `max_cycles`, `runstep`
-   - `fixed_bias_V` — applied bias (V)
-   - `anode_grid`, `cathode_grid` — grid indices where the potential plateaus are read
-   - `anode_z_pos`, `cathod_z_pos` (bohr) — the step goes midway,
-     `z_step_pos = (anode_z_pos + cathod_z_pos) / 2`
+2. Copy `example/5_qmmlrun/` to your run directory and edit **`input.yaml`**:
+   fill in every value marked `# CHECK` (they have no default).
 3. Adapt the `#SBATCH` lines and module loads in `run.pbs`, then `sbatch run.pbs`.
+   (`run.pbs` runs `python qmml.py`, which reads `./input.yaml`; to use another
+   file, run `python qmml.py my.yaml`.)
+
+`input.yaml` (units: z in bohr, bias in volts):
+
+```yaml
+programs:
+  mpirun: srun
+  lmp_executable: /path/to/n2p2-v2.1.3-committee-nnp-extpot/bin/lmp_mpi   # CHECK
+  cp2k_executable: /path/to/cp2k.popt                                      # CHECK
+
+files:
+  lammpsInput: base.in.lammps
+  cp2kInput: base.cp2k.in
+  cp2k_V_file: <PROJECT>-V_hartree.cube-v_hartree-1_0.cube           # CHECK
+  cp2k_e_file: <PROJECT>-Val_den.cube-ELECTRON_DENSITY-1_0.cube      # CHECK
+
+bias:
+  fixed_bias_V: 1.0        # CHECK  applied bias (V)
+  anode_z_pos: 14.78       # CHECK  bohr
+  cathod_z_pos: 27.42      # CHECK  bohr
+  z_step_pos: null         # null -> midway, (anode_z_pos + cathod_z_pos) / 2
+
+potential_reading:
+  anode_grid: 165          # CHECK  z grid index where the anode plateau is read
+  cathode_grid: 314        # CHECK  z grid index for the cathode
+
+run:
+  max_cycles: 1000         # CHECK
+  runstep: 100             # CHECK  LAMMPS MD steps per cycle
+  heatstep: 30000
+  savecube: 1000
+  saverestart: 100
+
+dipole:
+  dipc_dir: 3
+  dipc_grid: 10
+  cp2k_dipc_pos: 0.0       # Angstrom
+
+scf:                       # CP2K ALPHA, lowered step by step if a frame
+  alpha_base: 0.1          # aborts on the dipole-correction check
+  d_alpha: 0.0125
+  n_try_alpha: 7
+
+debugging: false
+```
+
+| section | key | meaning |
+|---|---|---|
+| `programs` | `lmp_executable`, `cp2k_executable` | LAMMPS (bundled n2p2 build) and CP2K binaries; `mpirun` is the launcher |
+| `files` | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
+| `bias` | `fixed_bias_V` | applied bias in volts, constant over the run |
+| | `anode_z_pos`, `cathod_z_pos`, `z_step_pos` | electrode positions; the step sits at `z_step_pos`, or midway if `null` |
+| `potential_reading` | `anode_grid`, `cathode_grid` | z grid indices where the plateau search for each electrode starts |
+| `run` | `max_cycles`, `runstep`, `heatstep` | number of cycles, MD steps per cycle, heating steps (cycle 0) |
+| | `savecube`, `saverestart` | keep cubes / restarts every N cycles |
+| `dipole` | `dipc_dir`, `dipc_grid`, `cp2k_dipc_pos` | dipole-correction axis and plane; CP2K `SURF_DIP_POS` |
+| `scf` | `alpha_base`, `d_alpha`, `n_try_alpha` | CP2K mixing `ALPHA` and the retry sweep |
+| — | `debugging` | also keep `MDpot.cube` every cycle |
+
+Keys without `# CHECK` have defaults and may be left out. The file is checked
+before anything runs: a missing `CHECK` value, a misspelled key or a wrong type
+(e.g. `runstep: 1e3`) stops `qmml.py` with a message listing every problem.
 
 Each cycle the step profile (built once per run, `bias_step.cube`) is added to
 `MDpot.cube` and handed to CP2K as `pot.cube`; the resulting potential

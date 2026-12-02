@@ -17,12 +17,14 @@ that runs this script (e.g. after "module load cray-python"):
 
 Only LAMMPS and CP2K are external programs (lmp_executable, cp2k_executable).
 
-BEFORE YOU SUBMIT, SET THESE (search for "CHECK:"):
-  0. lmp_executable, cp2k_executable           -- paths on your machine
-  1. max_cycles, runstep
-  2. fixed_bias_V                              -- applied bias, volts
-  3. anode_grid, cathode_grid                  -- plateau read points
-  4. anode_z_pos, cathod_z_pos                 -- step position
+ALL SETTINGS LIVE IN input.yaml -- you do not need to edit this script.
+Fill in the values marked CHECK there, then submit run.pbs.
+
+    python qmml.py              # reads ./input.yaml
+    python qmml.py my.yaml      # reads another settings file
+
+The file is checked before anything runs: a missing CHECK value, an unknown
+key (typo) or a wrong type stops the script with a message saying which.
 
 Every cycle the step profile of amplitude fixed_bias_V is added to MDpot.cube
 and handed to CP2K as pot.cube.  There is no feedback: del_phi is only
@@ -35,14 +37,130 @@ import shutil
 import site
 import subprocess
 
-mpirun="srun"
-#lmp_executable="/work/e05/e05/jay/0.programs/DFT-CES/DFT-CES_MD/lammps-11Aug17/src/lmp_mpi"
-lmp_executable="/work/e05/e05/jay/0.programs/n2p2-committee-nnp/bin/lmp_mpi"  # CHECK
-cp2k_executable="/work/e05/e05/jay/0.programs/cp2k-9.1/exe/ARCHER2/cp2k.popt"  # CHECK
-lammpsInput="base.in.lammps"
-cp2kInput="base.cp2k.in"
-cp2k_V_file="confined-NaClWatCarb-revPBE-D3-V_hartree.cube-v_hartree-1_0.cube"
-cp2k_e_file="confined-NaClWatCarb-revPBE-D3-Val_den.cube-ELECTRON_DENSITY-1_0.cube"
+# ======================================================================
+# SETTINGS -- read from input.yaml.  Edit input.yaml, not this block.
+# ======================================================================
+REQUIRED = object()   # marker: no default, must be set in input.yaml
+
+# section -> key -> (type, default).  Section None = top-level keys.
+SETTINGS_SPEC = {
+    "programs": {
+        "mpirun":          (str, "srun"),
+        "lmp_executable":  (str, REQUIRED),
+        "cp2k_executable": (str, REQUIRED),
+    },
+    "files": {
+        "lammpsInput": (str, "base.in.lammps"),
+        "cp2kInput":   (str, "base.cp2k.in"),
+        "cp2k_V_file": (str, REQUIRED),
+        "cp2k_e_file": (str, REQUIRED),
+    },
+    "bias": {
+        "fixed_bias_V": (float, REQUIRED),
+        "anode_z_pos":  (float, REQUIRED),
+        "cathod_z_pos": (float, REQUIRED),
+        "z_step_pos":   (float, None),     # None -> midway between electrodes
+    },
+    "potential_reading": {
+        "anode_grid":   (int, REQUIRED),
+        "cathode_grid": (int, REQUIRED),
+    },
+    "run": {
+        "max_cycles":  (int, REQUIRED),
+        "runstep":     (int, REQUIRED),
+        "heatstep":    (int, 30000),
+        "savecube":    (int, 1000),
+        "saverestart": (int, 100),
+    },
+    "dipole": {
+        "dipc_dir":      (int, 3),
+        "dipc_grid":     (int, 10),
+        "cp2k_dipc_pos": (float, 0.0),
+    },
+    "scf": {
+        "alpha_base":  (float, 0.1),
+        "d_alpha":     (float, 0.0125),
+        "n_try_alpha": (int, 7),
+    },
+    None: {
+        "debugging": (bool, False),
+    },
+}
+
+
+def _convert(where, value, typ):
+    """Check/convert one value; int accepted for float, nothing else coerced."""
+    if typ is float and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if typ is int and isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if typ is bool and isinstance(value, bool):
+        return value
+    if typ is str and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        return str(value)
+    raise ValueError(f"{where}: expected {typ.__name__}, got {value!r}")
+
+
+def load_input(path):
+    """Read and validate the settings file; return a flat {key: value} dict."""
+    try:
+        import yaml
+    except ImportError:
+        sys.exit("ERROR: PyYAML is missing. Re-install QMML for this Python "
+                 "('pip install --user .' in the repo) or 'pip install pyyaml'.")
+    if not os.path.exists(path):
+        sys.exit(f"ERROR: settings file '{path}' not found (run from the "
+                 f"directory that holds it, or give its path: python qmml.py FILE)")
+    with open(path) as f:
+        raw = yaml.safe_load(f) or {}
+    if not isinstance(raw, dict):
+        sys.exit(f"ERROR: {path} must be a YAML mapping (key: value).")
+
+    errors, out = [], {}
+    sections = [k for k in SETTINGS_SPEC if k is not None]
+    top_keys = SETTINGS_SPEC[None]
+    for key in raw:
+        if key not in sections and key not in top_keys:
+            errors.append(f"unknown entry '{key}' (allowed: {', '.join(sections + list(top_keys))})")
+    for section, spec in SETTINGS_SPEC.items():
+        if section is None:
+            block, prefix = raw, ""
+        else:
+            block, prefix = raw.get(section) or {}, f"{section}."
+            if not isinstance(block, dict):
+                errors.append(f"'{section}' must contain 'key: value' lines")
+                continue
+            for key in block:
+                if key not in spec:
+                    errors.append(f"unknown key '{prefix}{key}' (allowed: {', '.join(spec)})")
+        for key, (typ, default) in spec.items():
+            value = block.get(key, default)
+            if value is REQUIRED:
+                errors.append(f"'{prefix}{key}' is required (marked CHECK)")
+            elif value is None:
+                if default is not None:
+                    errors.append(f"'{prefix}{key}' is empty")
+                out[key] = None
+            else:
+                try:
+                    out[key] = _convert(f"'{prefix}{key}'", value, typ)
+                except ValueError as e:
+                    errors.append(str(e))
+    if errors:
+        sys.exit(f"ERROR in {path}:\n  - " + "\n  - ".join(errors))
+    return out
+
+
+input_file = sys.argv[1] if len(sys.argv) > 1 else "input.yaml"
+cfg = load_input(input_file)
+
+mpirun          = cfg["mpirun"]
+lmp_executable  = cfg["lmp_executable"]
+cp2k_executable = cfg["cp2k_executable"]
+lammpsInput     = cfg["lammpsInput"]
+cp2kInput       = cfg["cp2kInput"]
+cp2k_V_file     = cfg["cp2k_V_file"]
+cp2k_e_file     = cfg["cp2k_e_file"]
 
 def qmml_tool(name):
     """Full path of a QMML console script (installed by "pip install ." in the repo).
@@ -66,11 +184,9 @@ cube_avg   = qmml_tool("cube_avg")
 chg2pot    = qmml_tool("chg2pot")
 
 dipc2      = qmml_tool("dipc")   # Python port of the old dipc2 (same args)
-dipc_dir="3"
-dipc_grid="10" # mannually set (don't need to be matched with cp2k dipc)
-cp2k_dipc_pos = 0.0 # mannually set (dipole position for CP2K; Angstrom units)
-try_diff_dip = 200 # mannually set (number of tries for dipole correction position if default errors out)
-d_dipc_pos = 0.01 # mannually set (step size for dipole correction position; Angstrom units)
+dipc_dir      = str(cfg["dipc_dir"])    # CLI argument
+dipc_grid     = str(cfg["dipc_grid"])   # CLI argument
+cp2k_dipc_pos = cfg["cp2k_dipc_pos"]    # Angstrom
 
 # ======================================================================
 # APPLIED BIAS
@@ -79,37 +195,39 @@ d_dipc_pos = 0.01 # mannually set (step size for dipole correction position; Ang
 # the profile to z_sig.cube (renamed to bias_step.cube, built once per run).
 # The step sits midway between the electrodes.
 cube_sig = qmml_tool("cube_step")
-anode_z_pos = 14.78 # bohr units
-cathod_z_pos = 27.42 # bohr units
-z_step_pos   = (anode_z_pos + cathod_z_pos) / 2.0   # = 21.1 bohr
+anode_z_pos  = cfg["anode_z_pos"]    # bohr
+cathod_z_pos = cfg["cathod_z_pos"]   # bohr
+z_step_pos   = cfg["z_step_pos"]     # bohr
+if z_step_pos is None:
+    z_step_pos = (anode_z_pos + cathod_z_pos) / 2.0
 
 # Constant applied bias (volts).  Never updated during the run.
-fixed_bias_V = biasvalue  # CHECK
+fixed_bias_V = cfg["fixed_bias_V"]
 
 # On a dipole-correction abort, retry with progressively gentler Broyden
 # mixing instead of moving the sigmoid / dipole plane.
 #
-# base.cp2k.in carries the placeholder "ALPHA   Alpha_value"; the value below is
-# substituted in for every CP2K run, so this is the only place ALPHA is set.
+# base.cp2k.in carries the placeholder "ALPHA   Alpha_value"; scf.alpha_base
+# from input.yaml is substituted in for every CP2K run.
 # The retry sweep starts one step BELOW alpha_base -- a retry at the base value
 # would just repeat the setting that already failed.  Values <= 0 are dropped,
 # so raising n_try_alpha too far is harmless.
-alpha_base  = 0.1      # ALPHA used for the normal run
-d_alpha     = 0.0125   # step down on each retry
-n_try_alpha = 7        # -> 0.0875, 0.075, 0.0625, 0.05, 0.0375, 0.025, 0.0125
+alpha_base  = cfg["alpha_base"]    # ALPHA used for the normal run
+d_alpha     = cfg["d_alpha"]       # step down on each retry
+n_try_alpha = cfg["n_try_alpha"]   # default 7 -> 0.0875, 0.075, ..., 0.0125
 retry_alphas = [a for a in (round(alpha_base - (n + 1) * d_alpha, 6)
                             for n in range(n_try_alpha)) if a > 0]
 
 #for read potential difference
-anode_grid =  165   # anode atomic position grid
-cathode_grid = 314 # cathode atomic position grid
+anode_grid   = cfg["anode_grid"]     # anode atomic position grid
+cathode_grid = cfg["cathode_grid"]   # cathode atomic position grid
 
 # running parameters
-runstep=runstepvalue
-heatstep=30000
-savecube=1000 # save qm grid every this step.
-saverestart=100 # save restart every this step.
-max_cycles = maxcyclevalue  # CHECK
+runstep     = cfg["runstep"]
+heatstep    = cfg["heatstep"]
+savecube    = cfg["savecube"]        # save qm grid every this many cycles
+saverestart = cfg["saverestart"]     # save restart every this many cycles
+max_cycles  = cfg["max_cycles"]
 
 # ----------------------------------------------------------------------
 # short-QoS chaining
@@ -128,7 +246,7 @@ safety_s = 60
 max_kills = 2               # give up if the same stage is killed this often
 
 #debugging
-debugging = False
+debugging = cfg["debugging"]
 
 # constants
 Ha2eV = 27.211386245988
@@ -378,7 +496,8 @@ log("\n" + "=" * 72 + "\n"
       f"  resume: cycle={resume_cycle} stage={resume_stage}\n"
     + "=" * 72 + "\n")
 
-log(f"CONSTANT-BIAS run, U = {fixed_bias_V:+.5f} V\n")
+log(f"CONSTANT-BIAS run, U = {fixed_bias_V:+.5f} V, step at z = {z_step_pos:.4f} bohr "
+    f"(settings: {os.path.abspath(input_file)})\n")
 
 if prog["running"] is not None:
     # The previous job died inside this stage (walltime or crash); it reruns.
