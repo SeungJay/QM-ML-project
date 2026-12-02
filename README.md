@@ -427,6 +427,7 @@ programs:
 
 files:
   lammpsInput: base.in.lammps
+  nnp_model_dir: /path/to/committee/final_model   # CHECK  folder with nnp-data-1, -2, ...
   cp2kInput: base.cp2k.in
   cp2k_V_file: <PROJECT>-V_hartree.cube-v_hartree-1_0.cube           # CHECK
   cp2k_e_file: <PROJECT>-Val_den.cube-ELECTRON_DENSITY-1_0.cube      # CHECK
@@ -464,7 +465,8 @@ debugging: false
 | section | key | meaning |
 |---|---|---|
 | `programs` | `lmp_executable`, `cp2k_executable` | LAMMPS (bundled n2p2 build) and CP2K binaries; `mpirun` is the launcher |
-| `files` | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
+| `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml.py` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
+| | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
 | `bias` | `fixed_bias_V` | applied bias in volts, constant over the run |
 | | `anode_z_pos`, `cathod_z_pos`, `z_step_pos` | electrode positions; the step sits at `z_step_pos`, or midway if `null` |
 | `potential_reading` | `anode_grid`, `cathode_grid` | z grid indices where the plateau search for each electrode starts |

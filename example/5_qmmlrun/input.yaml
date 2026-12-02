@@ -18,6 +18,11 @@ programs:
 # ---- input templates and CP2K output cubes ----------------------------
 files:
   lammpsInput: base.in.lammps
+  # committee NNP model (the folder holding nnp-data-1, nnp-data-2, ...); a
+  # relative path is taken from the folder of this input.yaml.  Written into
+  # the 'pair_style ... nnp dir "..."' line of lammpsInput at run time.
+  # The repo ships one: example/4_train_committee/pretrained_model/final_model
+  nnp_model_dir: /path/to/committee/final_model   # CHECK
   cp2kInput: base.cp2k.in
   # cube names CP2K writes: <PROJECT>-V_hartree.cube-v_hartree-1_0.cube, ...
   cp2k_V_file: confined-NaClWatCarb-revPBE-D3-V_hartree.cube-v_hartree-1_0.cube   # CHECK

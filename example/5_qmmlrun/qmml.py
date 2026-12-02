@@ -32,6 +32,7 @@ measured (post-SCF diagnostic) and logged.
 """
 
 import os
+import re
 import sys
 import shutil
 import site
@@ -51,6 +52,7 @@ SETTINGS_SPEC = {
     },
     "files": {
         "lammpsInput": (str, "base.in.lammps"),
+        "nnp_model_dir": (str, REQUIRED),
         "cp2kInput":   (str, "base.cp2k.in"),
         "cp2k_V_file": (str, REQUIRED),
         "cp2k_e_file": (str, REQUIRED),
@@ -158,6 +160,18 @@ mpirun          = cfg["mpirun"]
 lmp_executable  = cfg["lmp_executable"]
 cp2k_executable = cfg["cp2k_executable"]
 lammpsInput     = cfg["lammpsInput"]
+
+# committee NNP model: relative paths are taken from the input.yaml folder
+nnp_model_dir = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(input_file)),
+    os.path.expanduser(cfg["nnp_model_dir"])))
+if not os.path.isdir(nnp_model_dir):
+    sys.exit(f"ERROR in {input_file}: files.nnp_model_dir '{nnp_model_dir}' "
+             f"is not a directory")
+if not any(d.startswith("nnp-data-") for d in os.listdir(nnp_model_dir)):
+    sys.exit(f"ERROR in {input_file}: files.nnp_model_dir '{nnp_model_dir}' "
+             f"has no nnp-data-* folders -- point it at the committee model "
+             f"(e.g. .../final_model)")
 cp2kInput       = cfg["cp2kInput"]
 cp2k_V_file     = cfg["cp2k_V_file"]
 cp2k_e_file     = cfg["cp2k_e_file"]
@@ -314,6 +328,21 @@ def leave_stage(stage, next_cycle, next_stage):
     prog["durations"][stage] = (prog["durations"].get(stage, []) + [round(dt, 1)])[-5:]
     prog.update(cycle=next_cycle, stage=next_stage, running=None, kills=0)
     save_progress()
+
+
+def make_lammps_input(dst):
+    """Copy lammpsInput to dst with the NNP model folder from input.yaml
+    written into its 'nnp dir "..."' (whatever path or placeholder it had)."""
+    with open(lammpsInput) as f:
+        text = f.read()
+    text, n = re.subn(r'(nnp\s+dir\s+)"[^"]*"',
+                      lambda m: f'{m.group(1)}"{nnp_model_dir}/"', text)
+    if n != 1:
+        log(f"ERROR: {lammpsInput} must contain exactly one 'nnp dir \"...\"' "
+            f"(found {n}).\n")
+        sys.exit(1)
+    with open(dst, "w") as f:
+        f.write(text)
 
 
 def run_lammps(input_file, cycle):
@@ -523,7 +552,7 @@ for cycle in range(resume_cycle, max_cycles):
     if stage_due(cycle, "heat"):
         enter_stage(cycle, "heat")
         log("Heating LAMMPS...")
-        subprocess.run(["cp", lammpsInput, "lammps_heat.in"], check=True)
+        make_lammps_input("lammps_heat.in")
         subprocess.run(["sed", "-i", f"s/run STEP/run {heatstep}/", "lammps_heat.in"], check=True)
         subprocess.run(["sed", "-i", "s/fix             solvGrid elyte gridforce -1 1//", "lammps_heat.in"], check=True)
         subprocess.run(["sed", "-i", "s/fix_modify      solvGrid energy yes//", "lammps_heat.in"], check=True)
@@ -635,7 +664,7 @@ for cycle in range(resume_cycle, max_cycles):
         enter_stage(cycle, "ml")
         log("Running LAMMPS...")
 
-        subprocess.run(["cp", lammpsInput, "lammps_input.in"], check=True)
+        make_lammps_input("lammps_input.in")
         subprocess.run(["sed", "-i", "/read_data /c\\read_restart qmml.restart", "lammps_input.in"], check=True)
         subprocess.run(["sed", "-i", f"s/run STEP/run {runstep}/", "lammps_input.in"], check=True)
         subprocess.run(["sed", "-i", f"s/grid            V_file.cube/grid            V_ryd_{cycle}.cube/", "lammps_input.in"], check=True)
