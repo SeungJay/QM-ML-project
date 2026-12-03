@@ -5,11 +5,17 @@ helper functions and the main cycle loop (:func:`run`). Cube post-processing
 runs in-process via :mod:`qmml_run.pipeline`; LAMMPS/CP2K and file shuffling
 run as subprocesses, exactly as before.
 
+The electrodes are held at a constant applied bias ``fixed_bias_V``: every
+cycle a bias profile of that amplitude (a step by default) is added to the
+electrolyte potential handed to CP2K. The bias is never changed during the run;
+the potential difference is only measured and logged (no feedback).
+
 Your ``qmml.py`` becomes just configuration plus a run call::
 
     from qmml_run import Config, run
 
     cfg = Config(
+        fixed_bias_V=1.0,     # applied bias U (V), constant over the run
         bias_profile="step",  # default; "sigmoid" also needs steepness=...
         anode_z_pos=...,      # bohr
         cathod_z_pos=...,     # bohr (step sits midway unless z_step_pos is set)
@@ -20,7 +26,6 @@ Your ``qmml.py`` becomes just configuration plus a run call::
         savecube=1000,
         saverestart=100,
         max_cycles=10000,
-        del_phi_0=...,        # V
     )
     run(cfg)
 """
@@ -59,14 +64,13 @@ class Config:
     try_diff_dip: int = 200        # retries if dipole correction errors out
     d_dipc_pos: float = 0.01       # step size for the retry position (Angstrom)
 
-    # potentiostat
-    potentiostat: bool = True
+    # applied bias (constant; no feedback)
+    fixed_bias_V: float = None     # applied bias U (V)
     bias_profile: str = "step"     # "step" (sharp step) or "sigmoid" (smooth ramp)
     anode_z_pos: float = None      # bohr
     cathod_z_pos: float = None     # bohr
     z_step_pos: float = None       # step: bohr; None -> (anode_z_pos + cathod_z_pos) / 2
     steepness: float = None        # sigmoid only; ~0.4 recommended
-    prefactor: float = 1.0         # scales the applied bias profile
 
     # potential-difference reading
     anode_grid: int = None         # vacuum grid index at anode
@@ -78,11 +82,9 @@ class Config:
     savecube: int = None           # save QM grid every this many steps
     saverestart: int = None        # save restart every this many steps
     max_cycles: int = None
-    del_phi_0: float = None        # target potential (V)
 
     # continuation run
     ini_cycle: int = 0
-    sum_net_phi_0: float = 0.0     # if ini_cycle > 0, use previous will_apply value
     start_from: str = "run_mode"   # "qm" | "ml" | "qmpp" | "mlpp" | "run_mode"
 
     # debugging
@@ -210,18 +212,19 @@ def run(cfg: Config):
     """Run the full QM/ML cycle loop using the given configuration."""
 
     # fail now on a bad bias setting, not after the first CP2K run
-    if cfg.potentiostat:
-        if cfg.bias_profile not in ("step", "sigmoid"):
-            raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
-                             f"not {cfg.bias_profile!r}")
-        if cfg.bias_profile == "step" and cfg.z_step_pos is None and (
-                cfg.anode_z_pos is None or cfg.cathod_z_pos is None):
-            raise ValueError("step bias: set z_step_pos, or anode_z_pos and "
-                             "cathod_z_pos (the step goes midway)")
-        if cfg.bias_profile == "sigmoid" and None in (
-                cfg.steepness, cfg.anode_z_pos, cfg.cathod_z_pos):
-            raise ValueError("sigmoid bias: set steepness, anode_z_pos and "
-                             "cathod_z_pos")
+    if cfg.fixed_bias_V is None:
+        raise ValueError("set fixed_bias_V (applied bias U in volts)")
+    if cfg.bias_profile not in ("step", "sigmoid"):
+        raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
+                         f"not {cfg.bias_profile!r}")
+    if cfg.bias_profile == "step" and cfg.z_step_pos is None and (
+            cfg.anode_z_pos is None or cfg.cathod_z_pos is None):
+        raise ValueError("step bias: set z_step_pos, or anode_z_pos and "
+                         "cathod_z_pos (the step goes midway)")
+    if cfg.bias_profile == "sigmoid" and None in (
+            cfg.steepness, cfg.anode_z_pos, cfg.cathod_z_pos):
+        raise ValueError("sigmoid bias: set steepness, anode_z_pos and "
+                         "cathod_z_pos")
 
     directories = ["trj", "txt", "cube", "restart", "avg",
                    "lammps_log", "cp2k_log", "last_cycle"]
@@ -229,8 +232,12 @@ def run(cfg: Config):
         subprocess.run(["mkdir", "-p", f"summary/{directory}"], check=True)
 
     # mutable run state
-    sum_net_phi = cfg.sum_net_phi_0 / Ha2eV
     start_from = cfg.start_from
+    bias_cube = "bias_profile.cube"   # bias profile alone, built once per run
+    bias_ready = False
+    with open('QMMLoutput.txt', 'a') as f:
+        f.write(f"CONSTANT-BIAS run, U = {cfg.fixed_bias_V:+.5f} V "
+                f"({cfg.bias_profile} profile)\n")
 
     for cycle in range(cfg.ini_cycle, cfg.max_cycles):
         if start_from == "run_mode" or start_from == "qm":
@@ -345,8 +352,8 @@ def run(cfg: Config):
                 del_phi = -1.0 * dp if dp is not None else None  # inverse convention
 
             if del_phi is not None:
-                net_phi = (del_phi - cfg.del_phi_0 / Ha2eV)  # in Ha units
-                message = f"del_phi0: {cfg.del_phi_0 :.5f} V, del_phi: {del_phi * Ha2eV :.5f} V, deviates: {net_phi * Ha2eV :.5f} V \n"
+                # measured only (diagnostic); the applied bias is not changed
+                message = f"post-SCF diagnostic: del_phi {del_phi * Ha2eV:+.5f} V\n"
                 with open('QMMLoutput.txt', 'a') as f:
                     f.write(message)
             else:
@@ -413,37 +420,17 @@ def run(cfg: Config):
             if cycle % cfg.saverestart == 0:
                 subprocess.run(["cp", "qmml.restart", f"summary/restart/qmml{cycle}cycle.restart"], check=True)
 
-            # Calculate the instant potential difference
-            if cfg.potentiostat:
-                cube.cube_sub("MDpot.cube", cfg.cp2k_V_file)  # cp2k potential is inverse physical convention
-                cube.cube_avg("subtracted.cube", 3)
-
-                del_phi = read_pot_diff('cube.z.avg', cfg.anode_grid, cfg.cathode_grid)
-                if del_phi is not None:
-                    net_phi = (del_phi - cfg.del_phi_0 / Ha2eV)  # in Ha units
-                    sum_net_phi += net_phi  # initial value is sum_net_phi_0
-                    message = f"del_phi0: {cfg.del_phi_0 :.5f} V, del_phi: {del_phi * Ha2eV :.5f} V, deviates: {net_phi * Ha2eV :.5f} V, will_apply: {sum_net_phi * Ha2eV :.5f} V  \n"
-                    with open('QMMLoutput.txt', 'a') as f:
-                        f.write(message)
-                    # MDpot.cube is only read for its header; the step (or
-                    # sigmoid) potential compensates the deviated potential
-                    # (potentiostat)
-                    write_bias_profile(cfg, cfg.prefactor * sum_net_phi)
-                    cube.cube_add("z_sig.cube", "MDpot.cube")
-                    subprocess.run(["mv", "add.cube", "pot.cube"], check=True)
-                    cube.cube_avg("z_sig.cube", 3)
-                    subprocess.run(["mv", "cube.z.avg", f"summary/avg/z_sig_{cycle}_au.avg"], check=True)
-
-                    if cfg.debugging:
-                        subprocess.run(["cp", "z_sig.cube", f"summary/cube/z_sig{cycle}.cube"], check=True)
-
-                else:
-                    message = "Potential values not found.\n"
-                    with open('QMMLoutput.txt', 'a') as f:
-                        f.write(message)
-                    sys.exit()
-            else:
-                subprocess.run(["cp", "MDpot.cube", "pot.cube"], check=True)
+            # Apply the constant bias: pot.cube = MDpot.cube + bias profile.
+            # The profile depends only on fixed_bias_V and the grid, so it is
+            # built once (MDpot.cube is read only for its grid header).
+            if not bias_ready:
+                write_bias_profile(cfg, cfg.fixed_bias_V / Ha2eV)
+                subprocess.run(["mv", "z_sig.cube", bias_cube], check=True)
+                cube.cube_avg(bias_cube, 3)
+                subprocess.run(["mv", "cube.z.avg", "summary/avg/bias_profile_au.avg"], check=True)
+                bias_ready = True
+            cube.cube_add(bias_cube, "MDpot.cube")
+            subprocess.run(["mv", "add.cube", "pot.cube"], check=True)
 
             message = f"Cycle {cycle} completed.\n"
             with open('QMMLoutput.txt', 'a') as f:
