@@ -486,27 +486,30 @@ difference is only measured and logged to `QMMLoutput.txt`.
 
 ### The package API: `Config` / `run`
 
-`qmml_run.run` is the same cycle loop as a library call, with a **potentiostat**
-(feedback that adjusts the bias towards a target `del_phi_0`). It also uses the
-step function by default:
+`qmml_run.run` is the same constant-bias cycle loop as a library call: the bias
+`fixed_bias_V` is applied as a step (default) or sigmoid profile, is never
+changed during the run, and the potential difference is only measured and
+logged (`post-SCF diagnostic: del_phi …` in `QMMLoutput.txt`; no feedback):
 
 ```python
 from qmml_run import Config, run
 
 cfg = Config(
     mpirun="srun", lmp_executable="...", cp2k_executable="cp2k.popt",
+    fixed_bias_V=1.0,                    # applied bias U (V), constant over the run
     bias_profile="step",                 # default; "sigmoid" also needs steepness=0.4
     anode_z_pos=..., cathod_z_pos=...,   # bohr; step midway unless z_step_pos=... is set
     anode_grid=..., cathode_grid=...,
     runstep=100, heatstep=30000, savecube=1000, saverestart=100,
-    max_cycles=10000, del_phi_0=...,     # target potential difference (V)
+    max_cycles=10000,
 )
 run(cfg)
 ```
 
 Only the cube post-processing runs in-process (`qmml_run.pipeline`); LAMMPS and
-CP2K stay as subprocesses. A bad bias setting (unknown `bias_profile`, missing
-positions, or a sigmoid without `steepness`) is rejected before the first cycle.
+CP2K stay as subprocesses. A bad bias setting (missing `fixed_bias_V`, unknown
+`bias_profile`, missing positions, or a sigmoid without `steepness`) is rejected
+before the first cycle.
 
 You can also call the pipeline directly:
 
