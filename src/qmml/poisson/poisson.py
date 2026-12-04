@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cubetools.cube import Cube
+from qmml.cubetools.cube import Cube
 
 try:  # prefer scipy's pocketfft (fast, multi-threaded)
     from scipy.fft import fftn as _fftn, ifftn as _ifftn

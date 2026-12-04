@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import sys
 
-from cubetools.cube import Cube
-from cubetools.average import save_planar_average
+from qmml.cubetools.cube import Cube
+from qmml.cubetools.average import save_planar_average
 from .poisson import chg2pot
 
 

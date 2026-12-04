@@ -9,11 +9,11 @@ This lets a driver call them directly instead of spawning the compiled binaries
 via subprocess — no binary dependency, no process-spawn overhead. Header comment
 lines match the originals; they are not parsed by any downstream tool.
 
-Depends on :mod:`cubetools` (cube ops) and :mod:`poisson` (chg2pot).
+Depends on :mod:`qmml.cubetools` (cube ops) and :mod:`qmml.poisson` (chg2pot).
 
 Example
 -------
-    from qmml_run import pipeline as cube
+    from qmml.run import pipeline as cube
     cube.cube_multi("v_hartree.cube", 2)      # -> multiplied.cube
     cube.dipc("MDrho.cube", 3, 10)            # -> dipc.cube
     cube.chg2pot("dipc.cube", 3)              # -> pot.cube
@@ -22,14 +22,14 @@ Example
 
 from __future__ import annotations
 
-from cubetools import Cube
-from cubetools.operations import (
+from qmml.cubetools import Cube
+from qmml.cubetools.operations import (
     add as _add, subtract as _sub, multiply as _mul, sigmoid_profile as _sig,
     stepfunction_profile as _step,
 )
-from cubetools.dipole import dipole_correction as _dipc
-from cubetools.average import save_planar_average as _save_avg
-from poisson import chg2pot as _chg2pot
+from qmml.cubetools.dipole import dipole_correction as _dipc
+from qmml.cubetools.average import save_planar_average as _save_avg
+from qmml.poisson import chg2pot as _chg2pot
 
 _RESCALE = (" Cubefile rescaled", " lattice unit Bohr")
 _AVG_NAME = {1: "cube.x.avg", 2: "cube.y.avg", 3: "cube.z.avg"}

@@ -20,7 +20,7 @@ inside a SLURM allocation — see run.slurm.
 
 import os
 
-from dataprep import train_committee, ProcessLauncher
+from qmml.dataprep import train_committee, ProcessLauncher
 
 # ---- ARCHER2 launcher ------------------------------------------------------
 # Adds the recommended ARCHER2 srun flags via a callable launcher. Signature is

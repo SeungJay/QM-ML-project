@@ -1,12 +1,12 @@
 """
-qmml.py -- constant-bias QM/ML run (CP2K electrodes + LAMMPS/MLFF electrolyte).
+run_qmml.py -- constant-bias QM/ML run (CP2K electrodes + LAMMPS/MLFF electrolyte).
 
-Runs qmml_run.run() with the settings in input.yaml. The electrodes are held at
+Runs qmml.run.run() with the settings in input.yaml. The electrodes are held at
 the constant applied bias U = bias.fixed_bias_V for the whole run; the potential
 difference is only measured and logged (no feedback).
 
-    python qmml.py              # settings from ./input.yaml
-    python qmml.py my.yaml      # settings from another file
+    python run_qmml.py              # settings from ./input.yaml
+    python run_qmml.py my.yaml      # settings from another file
 
 Edit only input.yaml (values marked CHECK have no default); the file is checked
 before anything runs. Output: QMMLoutput.txt (log) and summary/ (trajectories,
@@ -23,7 +23,7 @@ Needs the QMML package installed for this Python (pip install . in the repo).
 
 import sys
 
-from qmml_run import main
+from qmml.run import main
 
 if __name__ == "__main__":
     sys.exit(main())

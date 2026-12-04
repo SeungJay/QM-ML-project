@@ -1,15 +1,15 @@
 """Generic CP2K single-point calculator (energy + forces) and job helpers.
 
 Note: the production charge-decoupling coulomb term is the coupled CP2K<->LAMMPS
-DFT-CES calculation in :mod:`dataprep.dftces` (:func:`~dataprep.dftces.run_coulomb`),
+DFT-CES calculation in :mod:`qmml.dataprep.dftces` (:func:`~qmml.dataprep.dftces.run_coulomb`),
 not this single CP2K run. This ``CP2K`` class remains a convenient dependency-free
 single-point runner (a stand-in for ``aml.CP2K``). Per structure it:
   1. writes ``coord.xyz`` (positions in Angstrom),
   2. builds a CP2K input from a template, injecting the cell (A/B/C vectors,
      Angstrom) into ``&CELL`` and a ``&TOPOLOGY`` pointing at ``coord.xyz``,
-  3. runs CP2K through a :class:`~dataprep.launcher.ProcessLauncher`,
+  3. runs CP2K through a :class:`~qmml.dataprep.launcher.ProcessLauncher`,
   4. parses the total energy and atomic forces (atomic units) from the CP2K
-     output log and stores them as a :class:`~dataprep.structures.Property`.
+     output log and stores them as a :class:`~qmml.dataprep.structures.Property`.
 
 Assumptions about the template: it is a complete CP2K input whose ``&GLOBAL``
 uses ``RUN_TYPE ENERGY_FORCE`` (so the log contains the ``ENERGY|`` line and an
@@ -202,7 +202,7 @@ def prepare_jobs_from_data(data, template: str, jobs_dir: str = ".",
                            input_name: str = "step-0.inp") -> list:
     """Build per-structure CP2K job dirs directly from a ``.data`` dataset.
 
-    For each structure in ``data`` (a :class:`~dataprep.structures.Structures` or
+    For each structure in ``data`` (a :class:`~qmml.dataprep.structures.Structures` or
     a ``.data`` path) make ``<jobs_dir>/<job_prefix>-NNN/`` containing the
     coordinate XYZ (positions Bohr -> Angstrom) and a CP2K input built from
     ``template`` with that structure's cell written into ``&CELL``.

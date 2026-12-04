@@ -4,8 +4,8 @@ Cube container plus the cube-manipulation tools (arithmetic, sigmoid profile,
 dipole correction, planar averaging). Heavy work is delegated to NumPy, so no
 compilation is required.
 
-The Poisson solver lives in the sibling package :mod:`poisson` (``chg2pot``),
-and the QM/ML driver in :mod:`qmml_run`.
+The Poisson solver lives in the sibling package :mod:`qmml.poisson` (``chg2pot``),
+and the QM/ML driver in :mod:`qmml.run`.
 """
 
 from __future__ import annotations

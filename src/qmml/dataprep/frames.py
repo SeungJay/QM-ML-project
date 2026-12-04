@@ -8,7 +8,7 @@ mapping to the original frame indices. Dependency-free (no ASE).
 Variable cell (NPT): if a CP2K ``.cell`` trajectory file (or a fixed cell) is
 supplied, each written frame is an **extended-XYZ** carrying its own cell in the
 comment as ``Lattice="ax ay az bx by bz cx cy cz"`` (Angstrom). Downstream
-:func:`dataprep.extract.extract_structure` reads that per-frame cell
+:func:`qmml.dataprep.extract.extract_structure` reads that per-frame cell
 automatically. CP2K's XYZ coordinate reader ignores the comment, so these files
 are still valid coordinate inputs.
 """

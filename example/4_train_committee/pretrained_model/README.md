@@ -1,7 +1,7 @@
 # Pretrained committee model
 
 The committee neural-network potential used in this work, plus the datasets it
-was trained on. Drop-in for stage 5 (`5_qmml_run/`) if you want to skip the
+was trained on. Drop-in for stage 5 (`5_qmmlrun/`) if you want to skip the
 data-generation + training pipeline (stages 1–4) and go straight to a QM/ML run.
 
 All quantities follow the RuNNer/n2p2 **atomic-unit** convention: positions and

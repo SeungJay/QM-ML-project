@@ -2,7 +2,7 @@
 # Constant-bias QM/ML run.  Submit with:  sbatch run.pbs
 # Adapt the #SBATCH lines and the environment block to your cluster.
 #
-# qmml.py exits with 99 when the next stage would not fit in this job; the job
+# run_qmml.py exits with 99 when the next stage would not fit in this job; the job
 # then resubmits this script, and the next job resumes from qmml.progress.json.
 # "touch STOP" in this directory ends the chain after the current job.
 
@@ -22,19 +22,19 @@ export SRUN_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK
 
 cd "$SLURM_SUBMIT_DIR"
 
-# Deadline for qmml.py = this job's end time minus a margin for teardown.
+# Deadline for run_qmml.py = this job's end time minus a margin for teardown.
 # (No deadline if the end time cannot be read; the run then just goes on.)
 END=$(squeue -h -j "$SLURM_JOB_ID" -o %e 2>/dev/null)
 if [ -n "$END" ] && END_S=$(date -d "$END" +%s 2>/dev/null); then
     export QMML_DEADLINE=$(( END_S - 60 ))
 fi
 
-python qmml.py >> python.txt 2>&1
+python run_qmml.py >> python.txt 2>&1
 rc=$?
 
 # 0 = all cycles done, 99 = more to do (resubmit), anything else = error.
 if [ $rc -eq 99 ] && [ ! -f STOP ]; then
     sbatch run.pbs
 else
-    echo "$(date) chain ended: qmml.py exit code $rc" >> chain.log
+    echo "$(date) chain ended: run_qmml.py exit code $rc" >> chain.log
 fi

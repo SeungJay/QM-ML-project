@@ -13,10 +13,10 @@ same directory. Before a stage starts, the time left in the job
 probably will not fit, :func:`run` returns :data:`EXIT_RESUBMIT` (99) so the
 batch script can resubmit itself.
 
-Cube post-processing runs in-process (:mod:`qmml_run.pipeline`); LAMMPS and
+Cube post-processing runs in-process (:mod:`qmml.run.pipeline`); LAMMPS and
 CP2K run as subprocesses::
 
-    from qmml_run import Config, load_config, run
+    from qmml.run import Config, load_config, run
 
     cfg = load_config("input.yaml")          # or Config(fixed_bias_V=1.0, ...)
     status = run(cfg)                        # 0 = done, 99 = resubmit
@@ -464,7 +464,7 @@ def run(cfg: Config, deadline: float | None = None) -> int:
 
 
 def main(argv=None) -> int:
-    """``python qmml.py [input.yaml]``: load the settings file and run."""
+    """``python run_qmml.py [input.yaml]``: load the settings file and run."""
     from .config import load_config
     argv = sys.argv[1:] if argv is None else argv
     path = argv[0] if argv else "input.yaml"

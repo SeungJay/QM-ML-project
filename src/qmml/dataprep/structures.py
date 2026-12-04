@@ -8,7 +8,7 @@ Units: everything is stored in **atomic units** (positions in Bohr, energy in
 Hartree, forces in Hartree/Bohr), matching the RuNNer ``.data`` convention. The
 ``.data`` reader/writer perform **no** unit conversion — values round-trip
 exactly as stored. (Conversion to Angstrom happens only when writing CP2K
-input; see :mod:`dataprep.cp2k`.)
+input; see :mod:`qmml.dataprep.cp2k`.)
 
 ``.data`` frame grammar::
 

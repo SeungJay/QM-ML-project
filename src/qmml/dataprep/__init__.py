@@ -11,7 +11,7 @@ of the pieces of the old ``aml`` package used to prepare training data:
 
 Typical workflow::
 
-    from dataprep import select_frames, extract_dataset, CP2K, \
+    from qmml.dataprep import select_frames, extract_dataset, CP2K, \
         ProcessLauncher, decouple_inplace, Structures
 
     BOX = (12.35, 12.834, 31.75)   # AIMD cell (Angstrom), from &CELL ABC

@@ -54,7 +54,7 @@ def _fill_template(template: str, *, elements: Sequence[str], seed: int,
     placeholders, format specs like ``{n_elements:d}`` / ``{elements:s}`` also
     work) and the symmetry-function block ``{acsf}`` (AML's name; ``{symmetry_
     functions}`` is accepted as an alias) — the full element-resolved ACSF set
-    generated for ``elements`` by :func:`dataprep.symfunc.make_symfunctions`. A
+    generated for ``elements`` by :func:`qmml.dataprep.symfunc.make_symfunctions`. A
     template that lists its symmetry functions explicitly is still supported
     (unused keywords are ignored)."""
     acsf = make_symfunctions(elements)
@@ -181,7 +181,7 @@ def train_committee(data_file: str, template_nn: str, out_dir: str = "committee"
                   {n_epoch} placeholders (member seed is ``seed0 + i``). A
                   {symmetry_functions} placeholder, if present, is filled with the
                   element-resolved ACSF block generated for ``elements`` (see
-                  :mod:`dataprep.symfunc`); a template listing symmetry functions
+                  :mod:`qmml.dataprep.symfunc`); a template listing symmetry functions
                   explicitly also works.
     out_dir     : committee directory to create — this is what stage 5's
                   ``pair_style nnp dir "…"`` points at. Members are laid out the

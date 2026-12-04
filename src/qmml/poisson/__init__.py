@@ -1,10 +1,10 @@
 """poisson — Poisson solver (charge density -> electrostatic potential).
 
-Part of the QMML distribution. Depends on :mod:`cubetools` for the ``Cube``
+Part of the QMML distribution. Depends on :mod:`qmml.cubetools` for the ``Cube``
 container. Import directly::
 
-    from poisson import chg2pot
-    from cubetools import Cube
+    from qmml.poisson import chg2pot
+    from qmml.cubetools import Cube
 
     pot = chg2pot(Cube.from_file("chgden.cube"))
 """

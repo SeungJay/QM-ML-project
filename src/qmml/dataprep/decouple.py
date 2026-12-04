@@ -55,7 +55,7 @@ def decouple_files(reference_data: str, coulomb_data: str, out_data: str,
 
     reference_data : full DFT reference (e.g. ``input-SR.data``)
     coulomb_data   : coulomb term, e.g. ``ref-calc-coulomb/QMML.data`` from
-                     :func:`~dataprep.dftces.run_coulomb`
+                     :func:`~qmml.dataprep.dftces.run_coulomb`
     out_data       : output (e.g. ``input-SR-QMML.data``)
     """
     ref = Structures.from_file(reference_data, label_prop=label_ref)

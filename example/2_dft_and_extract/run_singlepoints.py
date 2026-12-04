@@ -11,7 +11,7 @@ Launch inside a SLURM allocation:  python run_singlepoints.py
 
 import os
 
-from dataprep import prepare_singlepoint_jobs, run_singlepoints, ProcessLauncher
+from qmml.dataprep import prepare_singlepoint_jobs, run_singlepoints, ProcessLauncher
 
 # ---- ARCHER2 launcher ------------------------------------------------------
 # Adds the recommended ARCHER2 srun flags via a callable launcher. Signature is

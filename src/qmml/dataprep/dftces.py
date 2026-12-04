@@ -20,13 +20,13 @@ calculation, not a single CP2K single point. Per structure (7 steps):
   7. extract        combine CP2K + LAMMPS into the coulomb energy/forces ->
      summary.data.
 
-The results are gathered into a :class:`~dataprep.structures.Structures`; only
+The results are gathered into a :class:`~qmml.dataprep.structures.Structures`; only
 their energy/forces are used by the charge-decoupling subtraction.
 
 Environment (module load for CP2K vs LAMMPS, MPI, conda) is the user's
 responsibility — pass ``cmd_cp2k`` / ``cmd_lammps`` as the executables (or as
 wrapper scripts that set up their own environment). CP2K and LAMMPS are run
-through a :class:`~dataprep.launcher.ProcessLauncher`.
+through a :class:`~qmml.dataprep.launcher.ProcessLauncher`.
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ import shlex
 
 import numpy as np
 
-from cubetools import Cube, multiply
-from poisson import chg2pot as _chg2pot
+from qmml.cubetools import Cube, multiply
+from qmml.poisson import chg2pot as _chg2pot
 
 from .structures import Structure, Structures, Property
 from .launcher import ProcessLauncher
@@ -283,7 +283,7 @@ def run_coulomb(job_dirs="ref-calc-coulomb/calculator-*",
     :class:`Structures`.
 
     Each job dir must contain ``step-0.inp`` and ``trajectory-input.xyz`` (from
-    :func:`~dataprep.cp2k.prepare_singlepoint_jobs`). ``lammps_initial`` /
+    :func:`~qmml.dataprep.cp2k.prepare_singlepoint_jobs`). ``lammps_initial`` /
     ``lammps_final`` are the LAMMPS DFT-CES input templates (resolved to absolute
     paths). ``skip_existing`` skips dirs that already have ``summary.data``.
 
