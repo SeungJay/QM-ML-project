@@ -1,443 +1,475 @@
-"""QM/ML electrochemistry driver (LAMMPS + CP2K cycle loop).
-
-All the logic that used to live at module scope in ``qmml.py`` is here: the
-helper functions and the main cycle loop (:func:`run`). Cube post-processing
-runs in-process via :mod:`qmml_run.pipeline`; LAMMPS/CP2K and file shuffling
-run as subprocesses, exactly as before.
+"""QM/ML electrochemistry driver (LAMMPS + CP2K cycle loop), constant applied bias.
 
 The electrodes are held at a constant applied bias ``fixed_bias_V``: every
 cycle a bias profile of that amplitude (a step by default) is added to the
-electrolyte potential handed to CP2K. The bias is never changed during the run;
-the potential difference is only measured and logged (no feedback).
+electrolyte potential handed to CP2K. The bias is never changed during the
+run; the potential difference is only measured and logged (no feedback).
 
-Your ``qmml.py`` becomes just configuration plus a run call::
+Each cycle is split into stages (heat -> qm -> qmpp -> ml -> mlpp). After every
+stage the next one is recorded in ``qmml.progress.json``, so a run that is
+stopped or killed resumes where it left off when it is started again in the
+same directory. Before a stage starts, the time left in the job
+(``QMML_DEADLINE``, Unix time, set by ``run.pbs``) is checked; if the stage
+probably will not fit, :func:`run` returns :data:`EXIT_RESUBMIT` (99) so the
+batch script can resubmit itself.
 
-    from qmml_run import Config, run
+Cube post-processing runs in-process (:mod:`qmml_run.pipeline`); LAMMPS and
+CP2K run as subprocesses::
 
-    cfg = Config(
-        fixed_bias_V=1.0,     # applied bias U (V), constant over the run
-        bias_profile="step",  # default; "sigmoid" also needs steepness=...
-        anode_z_pos=...,      # bohr
-        cathod_z_pos=...,     # bohr (step sits midway unless z_step_pos is set)
-        anode_grid=...,
-        cathode_grid=...,
-        runstep=100,
-        heatstep=30000,
-        savecube=1000,
-        saverestart=100,
-        max_cycles=10000,
-    )
-    run(cfg)
+    from qmml_run import Config, load_config, run
+
+    cfg = load_config("input.yaml")          # or Config(fixed_bias_V=1.0, ...)
+    status = run(cfg)                        # 0 = done, 99 = resubmit
 """
 
 from __future__ import annotations
 
-import sys
+import datetime
+import json
+import os
+import re
+import shutil
 import subprocess
-from dataclasses import dataclass
+import sys
+import time
 
 from . import pipeline as cube
+from .config import Config, QMMLError
 
 # constants
 Ha2eV = 27.211386245988
 
+EXIT_DONE = 0
+EXIT_RESUBMIT = 99           # run.pbs resubmits on this exit code only
 
-@dataclass
-class Config:
-    """All inputs for a QM/ML run. Fields left as ``None`` must be set by you."""
+PROGRESS_FILE = "qmml.progress.json"
+STAGES = ("heat", "qm", "qmpp", "ml", "mlpp")
+# Guessed stage durations (s) until a real one has been measured.
+DEFAULT_STAGE_S = dict(heat=600, qm=900, qmpp=60, ml=120, mlpp=60)
+STAGE_MARGIN = 1.2           # start a stage only if left > margin*estimate + SAFETY_S
+SAFETY_S = 60
+MAX_KILLS = 2                # give up if the same stage is killed this often
 
-    # executables / MPI launcher
-    mpirun: str = "srun"
-    lmp_executable: str = "n2p2-committee-nnp/bin/lmp_mpi"
-    cp2k_executable: str = "cp2k.popt"
+# Progressive tolerances for the plateau search. A single tight tolerance that
+# exits when no flat point is found lets one rough frame end a whole run; widen
+# the tolerance, and fall back to a window average, before giving up.
+PLATEAU_TOLS = (2e-6, 1e-5, 5e-5, 2e-4)
+PLATEAU_FALLBACK_WIDTH = 10  # grid points averaged if no plateau is found
 
-    # input templates / CP2K output cube names
-    lammpsInput: str = "base.in.lammps"
-    cp2kInput: str = "base.cp2k.in"
-    cp2k_V_file: str = "v_hartree-1_0.cube"
-    cp2k_e_file: str = "ELECTRON_DENSITY-1_0.cube"
-
-    # dipole correction
-    dipc_dir: str = "3"
-    dipc_grid: str = "10"          # need not match the CP2K dipole
-    cp2k_dipc_pos: float = 0.0     # dipole position for CP2K (Angstrom)
-    try_diff_dip: int = 200        # retries if dipole correction errors out
-    d_dipc_pos: float = 0.01       # step size for the retry position (Angstrom)
-
-    # applied bias (constant; no feedback)
-    fixed_bias_V: float = None     # applied bias U (V)
-    bias_profile: str = "step"     # "step" (sharp step) or "sigmoid" (smooth ramp)
-    anode_z_pos: float = None      # bohr
-    cathod_z_pos: float = None     # bohr
-    z_step_pos: float = None       # step: bohr; None -> (anode_z_pos + cathod_z_pos) / 2
-    steepness: float = None        # sigmoid only; ~0.4 recommended
-
-    # potential-difference reading
-    anode_grid: int = None         # vacuum grid index at anode
-    cathode_grid: int = None       # vacuum grid index at cathode
-
-    # running parameters
-    runstep: int = None
-    heatstep: int = None
-    savecube: int = None           # save QM grid every this many steps
-    saverestart: int = None        # save restart every this many steps
-    max_cycles: int = None
-
-    # continuation run
-    ini_cycle: int = 0
-    start_from: str = "run_mode"   # "qm" | "ml" | "qmpp" | "mlpp" | "run_mode"
-
-    # debugging
-    debugging: bool = False
+BIAS_CUBE = "bias_profile.cube"   # bias profile alone, built once per run
 
 
 # --------------------------------------------------------------------------
-# Helper functions
+# Helpers
 # --------------------------------------------------------------------------
-def step_position(cfg: Config) -> float:
-    """z of the step (bohr): z_step_pos, or midway between the electrodes."""
-    if cfg.z_step_pos is not None:
-        return cfg.z_step_pos
-    return (cfg.anode_z_pos + cfg.cathod_z_pos) / 2.0
+def log(message):
+    with open("QMMLoutput.txt", "a") as f:
+        f.write(message)
+
+
+def fail(message):
+    """Log and raise: the run cannot continue."""
+    log(message if message.endswith("\n") else message + "\n")
+    raise QMMLError(message.strip())
+
+
+def _sed(expr, path):
+    subprocess.run(["sed", "-i", expr, path], check=True)
+
+
+def _contains(path, text):
+    with open(path, errors="replace") as f:
+        return any(text in line for line in f)
+
+
+def lammps_ok(log_file):
+    return _contains(log_file, "Total wall time:")
+
+
+def cp2k_ok(log_file):
+    return _contains(log_file, "PROGRAM ENDED AT")
+
+
+def cp2k_dipole_abort(log_file):
+    return _contains(log_file, "Dipole correction needs more vacuum space above the surface")
+
+
+def check_cube(path, ref):
+    """Guard against a truncated cube (quota / ENOSPC): CP2K would otherwise
+    die much later with 'Bad value during floating point read'."""
+    if not os.path.exists(path):
+        fail(f"ERROR: {path} was not created.")
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(f.tell() - 1, 0))
+        last = f.read(1)
+    if last != b"\n":
+        fail(f"ERROR: {path} is truncated (no trailing newline, "
+             f"{os.path.getsize(path)} bytes). Out of disk space?")
+    if os.path.getsize(path) < 0.99 * os.path.getsize(ref):
+        fail(f"ERROR: {path} is truncated ({os.path.getsize(path)} bytes vs "
+             f"{os.path.getsize(ref)} for {ref}). Out of disk space?")
 
 
 def write_bias_profile(cfg: Config, amp_Ha: float, template="MDpot.cube"):
     """Write z_sig.cube: the bias profile of amplitude amp_Ha (Hartree)."""
     if cfg.bias_profile == "step":
-        cube.cube_step(template, amp_Ha, step_position(cfg))
-    elif cfg.bias_profile == "sigmoid":
+        cube.cube_step(template, amp_Ha, cfg.z_step)
+    else:
         cube.cube_sigmoid(template, amp_Ha, cfg.anode_z_pos, cfg.cathod_z_pos,
                           cfg.steepness)
-    else:
-        raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
-                         f"not {cfg.bias_profile!r}")
-
-def run_lammps(cfg: Config, input_file, cycle):
-    subprocess.run(
-        [cfg.mpirun, cfg.lmp_executable, "-in", input_file],
-        stdout=open(f"summary/lammps_log/log_{cycle}cycle.txt", "w"),
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
 
 
-def check_lammps_success(output_file):
-    success_indicator = "Total wall time:"
-    with open(output_file, 'r') as file:
-        for line in file:
-            if success_indicator in line:
-                return True
-    return False
+# ---- reading planar-averaged potentials ----------------------------------
+def _read_avg(file_path):
+    vals = []
+    with open(file_path) as f:
+        for line in f:
+            p = line.split()
+            if len(p) >= 2:
+                vals.append(float(p[1]))
+    return vals
 
 
-def run_cp2k(cfg: Config, input_file, cycle):
-    subprocess.run(
-        [cfg.mpirun, cfg.cp2k_executable, "-i", input_file],
-        stdout=open(f"summary/cp2k_log/log_{cycle}cycle.txt", "w"),
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
+def _find_plateau(vals, start, direction, tol):
+    """Walk outward from `start` until the profile goes flat."""
+    n = len(vals)
+    i = max(0, min(start, n - 2))
+    while 0 <= i < n - 1:
+        if abs(vals[i + 1] - vals[i]) <= tol:
+            return vals[i]
+        i += direction
+    return None
 
 
-def check_cp2k_success(output_file):
-    success_indicator = "PROGRAM ENDED AT"
-    with open(output_file, 'r') as file:
-        for line in file:
-            if success_indicator in line:
-                return True
-    return False
-
-
-def check_cp2k_dipole(output_file):
-    success_indicator = "Dipole correction needs more vacuum space above the surface"
-    with open(output_file, 'r') as file:
-        for line in file:
-            if success_indicator in line:
-                return False
-    return True
+def _plateau_or_window(vals, start, direction, label):
+    """Plateau at the tightest tolerance that works; window average if none."""
+    for tol in PLATEAU_TOLS:
+        v = _find_plateau(vals, start, direction, tol)
+        if v is not None:
+            if tol != PLATEAU_TOLS[0]:
+                log(f"WARNING: {label} plateau only found at tol {tol:g} "
+                    f"(usual {PLATEAU_TOLS[0]:g}); profile is rough this frame.\n")
+            return v
+    w = PLATEAU_FALLBACK_WIDTH
+    lo = max(min(start, len(vals) - 1) - w, 0)
+    hi = min(max(start, 0) + w + 1, len(vals))
+    if hi - lo < 3:
+        return None
+    log(f"WARNING: no {label} plateau at any tolerance; using the mean over "
+        f"grid {lo}..{hi - 1} instead. Check {label}_grid.\n")
+    return sum(vals[lo:hi]) / (hi - lo)
 
 
 def read_pot_diff(file_path, anode_grid, cathode_grid):
-    diffs = []
+    """Return phi_cathode - phi_anode in HARTREE, or None on failure."""
     try:
-        with open(file_path, 'r') as file:
-            lines = file.readlines()
-            for i in range(len(lines) - 1):
-                value1 = float(lines[i].split()[1])
-                value2 = float(lines[i + 1].split()[1])
-                diff = value2 - value1
-                diffs.append(diff)
-
-            pot_i = None
-            pot_f = None
-
-            for i in range(anode_grid, 0, -1):
-                if abs(diffs[i]) <= 2e-6:
-                    pot_i = lines[i].split()[1]
-                    break
-
-            for i in range(cathode_grid, len(lines)):
-                if abs(diffs[i]) <= 2e-6:
-                    pot_f = lines[i].split()[1]
-                    break
-
-            if pot_i is None or pot_f is None:
-                raise ValueError("Potential values not found within the specified grids.")
-
-        return float(pot_f) - float(pot_i)
+        vals = _read_avg(file_path)
+        if len(vals) < 5:
+            raise ValueError(f"{file_path} has only {len(vals)} rows.")
+        pot_a = _plateau_or_window(vals, anode_grid, -1, "anode")
+        pot_c = _plateau_or_window(vals, cathode_grid, +1, "cathode")
+        if pot_a is None or pot_c is None:
+            raise ValueError("Potential values not found within the specified grids.")
+        return pot_c - pot_a
     except Exception as e:
-        with open('QMMLoutput.txt', 'a') as f:
-            f.write(f"Error in read_pot_diff: {e}\n")
+        log(f"Error in read_pot_diff: {e}\n")
         return None
 
 
-def save_last_cycle(cycle):
-    savelist = ["lammps_input.in", "runlammps.xyz", "qmml.restart", "cp2k_input.in"]
-
-    for file in savelist:
-        subprocess.run(["cp", file, f"summary/last_cycle/{file}"], check=True)
-
-    subprocess.run(["cp", f"V_ryd_{cycle}.cube", "summary/last_cycle/V_ryd_last.cube"], check=True)
-    subprocess.run(["cp", f"val_{cycle}.cube", "summary/last_cycle/val_last.cube"], check=True)
-
-    cubelist = ["MDpot.cube", "dipc.cube", "MDrho.cube", "z_sig.cube"]
-    for file in cubelist:
-        subprocess.run(["cp", file, f"summary/last_cycle/{file}"], check=True)
-
-
 # --------------------------------------------------------------------------
-# Main driver
+# The run
 # --------------------------------------------------------------------------
-def run(cfg: Config):
-    """Run the full QM/ML cycle loop using the given configuration."""
+class _Resubmit(Exception):
+    pass
 
-    # fail now on a bad bias setting, not after the first CP2K run
-    if cfg.fixed_bias_V is None:
-        raise ValueError("set fixed_bias_V (applied bias U in volts)")
-    if cfg.bias_profile not in ("step", "sigmoid"):
-        raise ValueError(f"bias_profile must be 'step' or 'sigmoid', "
-                         f"not {cfg.bias_profile!r}")
-    if cfg.bias_profile == "step" and cfg.z_step_pos is None and (
-            cfg.anode_z_pos is None or cfg.cathod_z_pos is None):
-        raise ValueError("step bias: set z_step_pos, or anode_z_pos and "
-                         "cathod_z_pos (the step goes midway)")
-    if cfg.bias_profile == "sigmoid" and None in (
-            cfg.steepness, cfg.anode_z_pos, cfg.cathod_z_pos):
-        raise ValueError("sigmoid bias: set steepness, anode_z_pos and "
-                         "cathod_z_pos")
 
-    directories = ["trj", "txt", "cube", "restart", "avg",
-                   "lammps_log", "cp2k_log", "last_cycle"]
-    for directory in directories:
-        subprocess.run(["mkdir", "-p", f"summary/{directory}"], check=True)
+class _Run:
+    """State of one call of :func:`run` (progress bookkeeping + the stages)."""
 
-    # mutable run state
-    start_from = cfg.start_from
-    bias_cube = "bias_profile.cube"   # bias profile alone, built once per run
-    bias_ready = False
-    with open('QMMLoutput.txt', 'a') as f:
-        f.write(f"CONSTANT-BIAS run, U = {cfg.fixed_bias_V:+.5f} V "
-                f"({cfg.bias_profile} profile)\n")
+    def __init__(self, cfg: Config, deadline: float):
+        self.cfg = cfg
+        self.deadline = deadline
+        self.ran_any = False
+        self.bias_ready = False
+        self.prog = self._load_progress()
 
-    for cycle in range(cfg.ini_cycle, cfg.max_cycles):
-        if start_from == "run_mode" or start_from == "qm":
-            message = f"Starting cycle {cycle} of {cfg.max_cycles} \n"
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
+    # ---- progress / chaining ---------------------------------------------
+    @staticmethod
+    def _load_progress():
+        if os.path.exists(PROGRESS_FILE):
+            with open(PROGRESS_FILE) as f:
+                return json.load(f)
+        # Fresh run: reuse a pre-made heat (a qmml.restart copied here)
+        # instead of heating again; the heat is bias-independent.
+        first = "qm" if os.path.exists("qmml.restart") else "heat"
+        return dict(cycle=0, stage=first, running=None, kills=0, durations={})
 
-        # Heat LAMMPS
-        if cycle == 0:
-            message = "Heating LAMMPS..."
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
-            subprocess.run(["cp", cfg.lammpsInput, "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", f"s/run STEP/run {cfg.heatstep}/", "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", "s/fix             solvGrid elyte gridforce -1 1//", "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", "s/fix_modify      solvGrid energy yes//", "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", "s/grid            V_file.cube//", "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", "s/f_solvGrid//", "lammps_heat.in"], check=True)
-            subprocess.run(["sed", "-i", "s/fix NVT elyte nvt temp 300 300 100.0/fix NVT elyte nvt temp 10 300 100.0/", "lammps_heat.in"], check=True)
+    def save_progress(self):
+        tmp = PROGRESS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.prog, f, indent=1)
+        os.replace(tmp, PROGRESS_FILE)     # atomic: never a half-written file
 
-            run_lammps(cfg, 'lammps_heat.in', cycle)
-            subprocess.run(["mv", "Total.lammpstrj", "summary/heat.lammpstrj"], check=True)
-            subprocess.run(["mv", "committee-energy.txt", "summary/txt/committee-energy_heat.txt"], check=True)
+    def due(self, cycle, stage):
+        """Heat only on cycle 0; on the resumed cycle, skip stages already done."""
+        if stage == "heat" and cycle != 0:
+            return False
+        if cycle > self.resume_cycle:
+            return True
+        return STAGES.index(stage) >= STAGES.index(self.resume_stage)
 
-            # Check if LAMMPS was successful
-            subprocess.run(["cat", f"summary/lammps_log/log_{cycle}cycle.txt"], stdout=open("temp.output", "w"), check=True)
-            if check_lammps_success("temp.output") == False:
-                message = "LAMMPS calculation failed. Check the output file for details.\n"
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
-                sys.exit(1)
+    def enter(self, cycle, stage):
+        """Stop for resubmission if `stage` probably won't finish in this job.
+        The first stage of a job always runs, so the chain always progresses."""
+        past = self.prog["durations"].get(stage, [])
+        need = STAGE_MARGIN * max(past + [DEFAULT_STAGE_S[stage]]) + SAFETY_S
+        left = self.deadline - time.time()
+        if self.ran_any and left < need:
+            log(f"[chain] {left:.0f} s left < {need:.0f} s needed for {stage} "
+                f"of cycle {cycle}; exiting for resubmission.\n")
+            raise _Resubmit
+        self.prog["running"] = stage
+        self.prog["t0"] = time.time()
+        self.save_progress()
+        self.ran_any = True
 
-            message = "Done.\n"
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
+    def leave(self, stage, next_cycle, next_stage):
+        dt = time.time() - self.prog.pop("t0")
+        self.prog["durations"][stage] = (self.prog["durations"].get(stage, []) + [round(dt, 1)])[-5:]
+        self.prog.update(cycle=next_cycle, stage=next_stage, running=None, kills=0)
+        self.save_progress()
 
-        # Run CP2K
-        if start_from == "qm" or start_from == "run_mode":
-            message = "Running CP2K..."
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
+    # ---- external programs -------------------------------------------------
+    def lammps_input(self, dst):
+        """Copy lammpsInput to dst with nnp_model_dir written into its
+        'nnp dir "..."' (whatever path or placeholder it had)."""
+        cfg = self.cfg
+        with open(cfg.lammpsInput) as f:
+            text = f.read()
+        if cfg.nnp_model_dir is not None:
+            d = os.path.abspath(os.path.expanduser(cfg.nnp_model_dir))
+            text, n = re.subn(r'(nnp\s+dir\s+)"[^"]*"', lambda m: f'{m.group(1)}"{d}/"', text)
+            if n != 1:
+                fail(f"ERROR: {cfg.lammpsInput} must contain exactly one "
+                     f"'nnp dir \"...\"' (found {n}).")
+        with open(dst, "w") as f:
+            f.write(text)
 
-            subprocess.run(["cp", cfg.cp2kInput, "cp2k_input.in"], check=True)
-            if cycle != 0:
-                subprocess.run(["sed", "-i", "s/COORD_FILE_NAME data.cp2k/COORD_FILE_NAME runlammps.xyz/", "cp2k_input.in"], check=True)
-                subprocess.run(["sed", "-i", "/&DFT/a \    &EXTERNAL_POTENTIAL\\\n        READ_FROM_CUBE T\\\n    &END EXTERNAL_POTENTIAL", "cp2k_input.in"], check=True)
-            subprocess.run(["sed", "-i", f"s/SURF_DIP_POS Dipc_position/SURF_DIP_POS {cfg.cp2k_dipc_pos}/", "cp2k_input.in"], check=True)
-            run_cp2k(cfg, 'cp2k_input.in', cycle)
+    def run_lammps(self, input_file, tag):
+        with open(f"summary/lammps_log/log_{tag}cycle.txt", "w") as out:
+            subprocess.run([self.cfg.mpirun, self.cfg.lmp_executable, "-in", input_file],
+                           stdout=out, stderr=subprocess.STDOUT, check=False)
+        return f"summary/lammps_log/log_{tag}cycle.txt"
 
-            # Check if CP2K was successful
-            subprocess.run(["cat", f"summary/cp2k_log/log_{cycle}cycle.txt"], stdout=open("temp.output", "w"), check=True)
-            if check_cp2k_success("temp.output") == False and check_cp2k_dipole("temp.output") == True:
-                message = "CP2K calculation failed. Check the output file for details.\n"
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
-                sys.exit(1)
+    def cp2k_input(self, cycle, alpha):
+        cfg = self.cfg
+        shutil.copy(cfg.cp2kInput, "cp2k_input.in")
+        if cycle != 0:
+            _sed("s/COORD_FILE_NAME data.cp2k/COORD_FILE_NAME runlammps.xyz/", "cp2k_input.in")
+            _sed("/&DFT/a \\    &EXTERNAL_POTENTIAL\\\n        READ_FROM_CUBE T\\\n    &END EXTERNAL_POTENTIAL",
+                 "cp2k_input.in")
+        _sed(f"s/SURF_DIP_POS Dipc_position/SURF_DIP_POS {cfg.cp2k_dipc_pos}/", "cp2k_input.in")
+        _sed(f"s/^\\( *ALPHA *\\).*/\\1{alpha}/", "cp2k_input.in")
 
-            elif check_cp2k_success("temp.output") == False and check_cp2k_dipole("temp.output") == False:
-                message = "CP2K calculation failed. Check the output file for details. It may be due to dipole correction. \n"
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
+    def run_cp2k(self, cycle):
+        with open(f"summary/cp2k_log/log_{cycle}cycle.txt", "w") as out:
+            subprocess.run([self.cfg.mpirun, self.cfg.cp2k_executable, "-i", "cp2k_input.in"],
+                           stdout=out, stderr=subprocess.STDOUT, check=False)
+        return f"summary/cp2k_log/log_{cycle}cycle.txt"
 
-                for n_try_dip in range(0, cfg.try_diff_dip):
-                    message = f"Trying again with different dipole correction position: {n_try_dip + 1} / {cfg.try_diff_dip}\n"
-                    with open('QMMLoutput.txt', 'a') as f:
-                        f.write(message)
+    # ---- stages --------------------------------------------------------------
+    def stage_heat(self, cycle):
+        cfg = self.cfg
+        log("Heating LAMMPS...")
+        self.lammps_input("lammps_heat.in")
+        for expr in (f"s/run STEP/run {cfg.heatstep}/",
+                     "s/fix             solvGrid elyte gridforce -1 1//",
+                     "s/fix_modify      solvGrid energy yes//",
+                     "s/grid            V_file.cube//",
+                     "s/f_solvGrid//",
+                     "s/fix NVT elyte nvt temp 300 300 100.0/fix NVT elyte nvt temp 10 300 100.0/"):
+            _sed(expr, "lammps_heat.in")
+        lg = self.run_lammps("lammps_heat.in", "heat")
+        if not lammps_ok(lg):
+            fail("LAMMPS calculation failed. Check the output file for details.")
+        os.replace("Total.lammpstrj", "summary/heat.lammpstrj")
+        os.replace("committee-energy.txt", "summary/txt/committee-energy_heat.txt")
+        log("Done.\n")
 
-                    subprocess.run(["cp", cfg.cp2kInput, "cp2k_input.in"], check=True)
-                    if cycle != 0:
-                        subprocess.run(["sed", "-i", "s/COORD_FILE_NAME data.cp2k/COORD_FILE_NAME runlammps.xyz/", "cp2k_input.in"], check=True)
-                        subprocess.run(["sed", "-i", "/&DFT/a \    &EXTERNAL_POTENTIAL\\\n        READ_FROM_CUBE T\\\n    &END EXTERNAL_POTENTIAL", "cp2k_input.in"], check=True)
-                    temp_cp2k_dipc_pos = cfg.cp2k_dipc_pos + (n_try_dip + 1) * cfg.d_dipc_pos
-                    subprocess.run(["sed", "-i", f"s/SURF_DIP_POS Dipc_position/SURF_DIP_POS {temp_cp2k_dipc_pos}/", "cp2k_input.in"], check=True)
+    def stage_qm(self, cycle):
+        cfg = self.cfg
+        log("Running CP2K...")
+        self.cp2k_input(cycle, cfg.alpha_base)
+        lg = self.run_cp2k(cycle)
+        if not cp2k_ok(lg):
+            if not cp2k_dipole_abort(lg):
+                fail("CP2K calculation failed. Check the output file for details.")
+            log("CP2K calculation failed. It may be due to dipole correction. \n")
+            # CP2K re-checks the vacuum region on every KS build, including the
+            # wild intermediate densities early in the SCF, so a frame can abort
+            # on a transient. Retry with gentler mixing: ALPHA only changes how
+            # the SCF reaches the same answer, whereas moving the bias profile or
+            # the dipole plane would change the physics. pot.cube is left alone.
+            alphas = cfg.retry_alphas
+            for n_try, alpha in enumerate(alphas):
+                log(f"Trying again with gentler SCF mixing: ALPHA {alpha} "
+                    f"({n_try + 1} / {len(alphas)})\n")
+                self.cp2k_input(cycle, alpha)
+                if cp2k_ok(self.run_cp2k(cycle)):
+                    log(f"Succeeded with ALPHA {alpha}.\n")
+                    break
+            else:
+                fail(f"All {len(alphas)} mixing retries failed. Stopping.")
+        log("Done...")
 
-                    run_cp2k(cfg, 'cp2k_input.in', cycle)
+    def stage_qmpp(self, cycle):
+        cfg = self.cfg
+        cube.cube_multi(cfg.cp2k_V_file, 2)               # Ha -> Ry for LAMMPS
+        os.replace("multiplied.cube", f"V_ryd_{cycle}.cube")
+        if os.path.exists(cfg.cp2k_e_file):               # already moved if rerun
+            os.replace(cfg.cp2k_e_file, f"val_{cycle}.cube")
 
-                    # Check if CP2K was successful
-                    subprocess.run(["cat", f"summary/cp2k_log/log_{cycle}cycle.txt"], stdout=open("temp.output", "w"), check=True)
-                    if check_cp2k_success("temp.output") == True:
-                        message = f"The updated dipole position is {temp_cp2k_dipc_pos} Angstrom.\n"
-                        with open('QMMLoutput.txt', 'a') as f:
-                            f.write(message)
-                        break
+        cube.cube_avg(cfg.cp2k_V_file, 3)
+        os.replace("cube.z.avg", f"summary/avg/qmV_{cycle}_au.avg")
+        cube.cube_avg(f"val_{cycle}.cube", 3)
+        os.replace("cube.z.avg", f"summary/avg/val_{cycle}.avg")
 
-            message = "Done..."
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
-            start_from = "run_mode"
-
-        # Post-process CP2K
-        if start_from == "qmpp" or start_from == "run_mode":
-            # convert V_file to Ryd units
-            cube.cube_multi(cfg.cp2k_V_file, 2)  # to make Ryd units
-            subprocess.run(["mv", "multiplied.cube", f"V_ryd_{cycle}.cube"], check=True)
-            subprocess.run(["mv", cfg.cp2k_e_file, f"val_{cycle}.cube"], check=True)
-
+        # Diagnostic only: the potential difference right after the SCF.
+        # The applied bias is never changed.
+        if cycle > 0:
+            cube.cube_sub("MDpot.cube", cfg.cp2k_V_file)  # CP2K potential has the inverse sign
+            cube.cube_avg("subtracted.cube", 3)
+            del_phi = read_pot_diff("cube.z.avg", cfg.anode_grid, cfg.cathode_grid)
+        else:
             cube.cube_avg(cfg.cp2k_V_file, 3)
-            subprocess.run(["mv", "cube.z.avg", f"summary/avg/qmV_{cycle}_au.avg"], check=True)
-            cube.cube_avg(f"val_{cycle}.cube", 3)
-            subprocess.run(["mv", "cube.z.avg", f"summary/avg/val_{cycle}.avg"], check=True)
-
-            # Calculate the instant potential difference
-            if cycle > 0:
-                cube.cube_sub("MDpot.cube", cfg.cp2k_V_file)  # cp2k potential is inverse physical convention
-                cube.cube_avg("subtracted.cube", 3)
-
-                del_phi = read_pot_diff('cube.z.avg', cfg.anode_grid, cfg.cathode_grid)
-            else:
-                cube.cube_avg(cfg.cp2k_V_file, 3)
-
-                dp = read_pot_diff('cube.z.avg', cfg.anode_grid, cfg.cathode_grid)
-                del_phi = -1.0 * dp if dp is not None else None  # inverse convention
-
+            del_phi = read_pot_diff("cube.z.avg", cfg.anode_grid, cfg.cathode_grid)
             if del_phi is not None:
-                # measured only (diagnostic); the applied bias is not changed
-                message = f"post-SCF diagnostic: del_phi {del_phi * Ha2eV:+.5f} V\n"
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
+                del_phi = -1.0 * del_phi                  # inverse sign convention
+        if del_phi is None:
+            fail("Potential values not found: no plateau near anode_grid="
+                 f"{cfg.anode_grid} / cathode_grid={cfg.cathode_grid} in cube.z.avg.")
+        log(f"post-SCF diagnostic: del_phi {del_phi * Ha2eV:+.5f} V\n")
+
+    def stage_ml(self, cycle):
+        cfg = self.cfg
+        log("Running LAMMPS...")
+        self.lammps_input("lammps_input.in")
+        _sed("/read_data /c\\read_restart qmml.restart", "lammps_input.in")
+        _sed(f"s/run STEP/run {cfg.runstep}/", "lammps_input.in")
+        _sed(f"s/grid            V_file.cube/grid            V_ryd_{cycle}.cube/", "lammps_input.in")
+        lg = self.run_lammps("lammps_input.in", cycle)
+        if not lammps_ok(lg):
+            fail("LAMMPS calculation failed. Check the output file for details.")
+        os.replace("Total.lammpstrj", f"summary/trj/qmml{cycle}cycle.lammpstrj")
+        os.replace("committee-energy.txt", f"summary/txt/committee-energy{cycle}cycle.txt")
+        log("Done...")
+
+    def stage_mlpp(self, cycle):
+        cfg = self.cfg
+        cube.dipc("MDrho.cube", cfg.dipc_dir, cfg.dipc_grid)   # physical sign convention
+        check_cube("dipc.cube", "MDrho.cube")
+        cube.chg2pot("dipc.cube", 3)                           # pot.cube in Ha
+        os.replace("pot.cube", "MDpot.cube")
+        check_cube("MDpot.cube", "MDrho.cube")
+        if cfg.debugging:
+            shutil.copy("MDpot.cube", f"summary/cube/MDpot{cycle}.cube")
+        cube.cube_avg("MDpot.cube", 3)
+        os.replace("cube.z.avg", f"summary/avg/elyt_V_{cycle}_au.avg")
+
+        for name in (f"V_ryd_{cycle}.cube", f"val_{cycle}.cube"):
+            if not os.path.exists(name):
+                continue
+            if cycle % cfg.savecube == 0:
+                os.replace(name, f"summary/cube/{name}")
             else:
-                message = ("Potential values not found: no flat point within the "
-                           f"anode_grid={cfg.anode_grid} / cathode_grid={cfg.cathode_grid} "
-                           "search ranges of cube.z.avg. Set these to flat, "
-                           "non-electrode grid indices for your system (both must be "
-                           "< the number of lines in cube.z.avg).\n")
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
-                sys.exit()
+                os.remove(name)
+        if cycle % cfg.saverestart == 0:
+            shutil.copy("qmml.restart", f"summary/restart/qmml{cycle}cycle.restart")
 
-            start_from = "run_mode"
+        # Applied bias (constant): pot.cube = MDpot.cube + bias profile. The
+        # profile depends only on fixed_bias_V and the grid, so it is built
+        # once per run (MDpot.cube is read only for its grid header).
+        if not self.bias_ready:
+            write_bias_profile(cfg, cfg.fixed_bias_V / Ha2eV)
+            os.replace("z_sig.cube", BIAS_CUBE)
+            check_cube(BIAS_CUBE, "MDpot.cube")
+            cube.cube_avg(BIAS_CUBE, 3)
+            os.replace("cube.z.avg", "summary/avg/bias_profile_au.avg")
+            log(f"Built {BIAS_CUBE} once for U = {cfg.fixed_bias_V:+.5f} V\n")
+            self.bias_ready = True
+        cube.cube_add(BIAS_CUBE, "MDpot.cube")
+        os.replace("add.cube", "pot.cube")
+        check_cube("pot.cube", "MDpot.cube")
+        log(f"Cycle {cycle} completed.\n")
 
-        # Run LAMMPS
-        if start_from == "ml" or start_from == "run_mode":
-            message = "Running LAMMPS..."
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
+    # ---- main loop -------------------------------------------------------
+    def go(self):
+        cfg = self.cfg
+        self.resume_cycle, self.resume_stage = self.prog["cycle"], self.prog["stage"]
+        log("\n" + "=" * 72 + "\n"
+            + f"== new run  {datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
+              f"  job {os.environ.get('SLURM_JOB_ID', '-')}"
+              f"  resume: cycle={self.resume_cycle} stage={self.resume_stage}\n"
+            + "=" * 72 + "\n")
+        where = (f"step at z = {cfg.z_step:.4f} bohr" if cfg.bias_profile == "step"
+                 else f"sigmoid {cfg.anode_z_pos}-{cfg.cathod_z_pos} bohr, k = {cfg.steepness}")
+        log(f"CONSTANT-BIAS run, U = {cfg.fixed_bias_V:+.5f} V, {where}\n")
 
-            subprocess.run(["cp", cfg.lammpsInput, "lammps_input.in"], check=True)
-            subprocess.run(["sed", "-i", "/read_data /c\\read_restart qmml.restart", "lammps_input.in"], check=True)
-            subprocess.run(["sed", "-i", f"s/run STEP/run {cfg.runstep}/", "lammps_input.in"], check=True)
-            subprocess.run(["sed", "-i", f"s/grid            V_file.cube/grid            V_ryd_{cycle}.cube/", "lammps_input.in"], check=True)
+        if self.prog["running"] is not None:
+            # The previous job died inside this stage (walltime or crash); it reruns.
+            self.prog["kills"] += 1
+            log(f"[chain] previous job was killed during {self.prog['running']} of cycle "
+                f"{self.resume_cycle} ({self.prog['kills']} time(s)); rerunning it.\n")
+            if self.prog["kills"] >= MAX_KILLS:
+                self.save_progress()
+                fail(f"[chain] {self.prog['running']} was killed {self.prog['kills']} "
+                     f"times in a row; it does not fit in one job. Stopping the chain.")
+            self.prog["running"] = None
+            self.save_progress()
 
-            run_lammps(cfg, 'lammps_input.in', cycle)
-            subprocess.run(["mv", "Total.lammpstrj", f"summary/trj/qmml{cycle}cycle.lammpstrj"], check=True)
-            subprocess.run(["mv", "committee-energy.txt", f"summary/txt/committee-energy{cycle}cycle.txt"], check=True)
+        stage_fn = dict(heat=self.stage_heat, qm=self.stage_qm, qmpp=self.stage_qmpp,
+                        ml=self.stage_ml, mlpp=self.stage_mlpp)
+        nxt = dict(heat=(0, "qm"), qm=(0, "qmpp"), qmpp=(0, "ml"), ml=(0, "mlpp"), mlpp=(1, "qm"))
+        for cycle in range(self.resume_cycle, cfg.max_cycles):
+            if self.due(cycle, "qm"):
+                log(f"Starting cycle {cycle} of {cfg.max_cycles} \n")
+            for stage in STAGES:
+                if self.due(cycle, stage):
+                    self.enter(cycle, stage)
+                    stage_fn[stage](cycle)
+                    dc, ns = nxt[stage]
+                    self.leave(stage, cycle + dc, ns)
+        log("Simulation completed.\n")
 
-            # Check if LAMMPS was successful
-            subprocess.run(["cat", f"summary/lammps_log/log_{cycle}cycle.txt"], stdout=open("temp.output", "w"), check=True)
-            if check_lammps_success("temp.output") == False:
-                message = "LAMMPS calculation failed. Check the output file for details."
-                with open('QMMLoutput.txt', 'a') as f:
-                    f.write(message)
-                sys.exit(1)
 
-            message = "Done..."
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
-            start_from = "run_mode"
+def run(cfg: Config, deadline: float | None = None) -> int:
+    """Run (or resume) the QM/ML cycle loop in the current directory.
 
-        # Post-process LAMMPS
-        if start_from == "mlpp" or start_from == "run_mode":
+    Returns :data:`EXIT_DONE` (0) when all ``max_cycles`` are done, or
+    :data:`EXIT_RESUBMIT` (99) when it stopped before a stage that would not
+    finish by ``deadline`` (Unix time; default: env ``QMML_DEADLINE``, none if
+    unset). Raises :class:`QMMLError` on a bad setting or a failed step.
+    """
+    cfg.check()
+    if deadline is None:
+        deadline = float(os.environ.get("QMML_DEADLINE", "inf"))
+    for d in ("trj", "txt", "cube", "restart", "avg", "lammps_log", "cp2k_log"):
+        os.makedirs(f"summary/{d}", exist_ok=True)
+    try:
+        _Run(cfg, deadline).go()
+    except _Resubmit:
+        return EXIT_RESUBMIT
+    return EXIT_DONE
 
-            # Potential process
-            cube.dipc("MDrho.cube", cfg.dipc_dir, cfg.dipc_grid)  # follow physical convention
-            cube.chg2pot("dipc.cube", 3)  # generate pot.cube in Ha units
-            subprocess.run(["mv", "pot.cube", "MDpot.cube"], check=True)
-            if cfg.debugging:
-                subprocess.run(["cp", "MDpot.cube", f"summary/cube/MDpot{cycle}.cube"], check=True)
-            cube.cube_avg("MDpot.cube", 3)
-            subprocess.run(["mv", "cube.z.avg", f"summary/avg/elyt_V_{cycle}_au.avg"], check=True)
 
-            # Save the last cycle
-            # save_last_cycle(cycle)
-
-            if cycle % cfg.savecube != 0:
-                subprocess.run(["rm", "-f", f"V_ryd_{cycle}.cube"], check=True)
-                subprocess.run(["rm", "-f", f"val_{cycle}.cube"], check=True)
-            else:
-                subprocess.run(["mv", f"V_ryd_{cycle}.cube", f"summary/cube/V_ryd_{cycle}.cube"], check=True)
-                subprocess.run(["mv", f"val_{cycle}.cube", f"summary/cube/val_{cycle}.cube"], check=True)
-            if cycle % cfg.saverestart == 0:
-                subprocess.run(["cp", "qmml.restart", f"summary/restart/qmml{cycle}cycle.restart"], check=True)
-
-            # Apply the constant bias: pot.cube = MDpot.cube + bias profile.
-            # The profile depends only on fixed_bias_V and the grid, so it is
-            # built once (MDpot.cube is read only for its grid header).
-            if not bias_ready:
-                write_bias_profile(cfg, cfg.fixed_bias_V / Ha2eV)
-                subprocess.run(["mv", "z_sig.cube", bias_cube], check=True)
-                cube.cube_avg(bias_cube, 3)
-                subprocess.run(["mv", "cube.z.avg", "summary/avg/bias_profile_au.avg"], check=True)
-                bias_ready = True
-            cube.cube_add(bias_cube, "MDpot.cube")
-            subprocess.run(["mv", "add.cube", "pot.cube"], check=True)
-
-            message = f"Cycle {cycle} completed.\n"
-            with open('QMMLoutput.txt', 'a') as f:
-                f.write(message)
-
-            start_from = "run_mode"
-
-    message = "Simulation completed.\n"
-    with open('QMMLoutput.txt', 'a') as f:
-        f.write(message)
+def main(argv=None) -> int:
+    """``python qmml.py [input.yaml]``: load the settings file and run."""
+    from .config import load_config
+    argv = sys.argv[1:] if argv is None else argv
+    path = argv[0] if argv else "input.yaml"
+    try:
+        return run(load_config(path))
+    except QMMLError as e:
+        sys.stderr.write(f"ERROR {e}\n")
+        return 1
