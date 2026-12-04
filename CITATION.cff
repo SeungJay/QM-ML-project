@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and the article below."
+title: "QMML: multiscale QM/ML simulations of electrochemical interfaces at constant potential"
+type: software
+version: 1.0.0
+authors:
+  - given-names: Seung-Jae
+    family-names: Shin
+  - given-names: Hwayeon
+    family-names: Kim
+  - given-names: Kara D.
+    family-names: Fong
+  - given-names: Aron
+    family-names: Walsh
+repository-code: "https://github.com/SeungJay/QM-ML-project"
+license: MIT
+preferred-citation:
+  type: article
+  title: "Constant Potential Electrochemistry with Multiscale Quantum Mechanical / Machine Learning Simulations"
+  authors:
+    - given-names: Seung-Jae
+      family-names: Shin
+    - given-names: Hwayeon
+      family-names: Kim
+    - given-names: Kara D.
+      family-names: Fong
+    - given-names: Aron
+      family-names: Walsh
