@@ -8,7 +8,7 @@ Cheap — run on a login node. The per-frame job dirs are built in stage 2.
 Edit the settings and run:  python run_select_frames.py
 """
 
-from dataprep import select_frames
+from qmml.dataprep import select_frames
 
 # ---- how the per-frame cell is set (choose ONE) --------------------------
 # (A) per-frame cell from CP2K's .cell trajectory  [recommended, needed for NPT]

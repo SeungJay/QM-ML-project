@@ -8,7 +8,7 @@ Produces trajectory-output.xyz and aimd.cell (per-frame cell, from
 
 import os
 
-from dataprep import run_aimd, ProcessLauncher
+from qmml.dataprep import run_aimd, ProcessLauncher
 
 # ---- ARCHER2 launcher ------------------------------------------------------
 # The built-in "srun"/"mpirun" presets only add `-n <NCORES>`. On ARCHER2 the
