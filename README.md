@@ -15,7 +15,7 @@ The distribution `QMML` installs four independently importable packages:
 | `dataprep` | AIMD frame selection, DFT extraction, `.data` (RuNNer/n2p2) I/O, CP2K coulomb calc, charge decoupling, n2p2 committee training | `from dataprep import ...` |
 | `cubetools` | Gaussian-cube I/O + arithmetic, step-function / sigmoid bias profiles, dipole correction, planar average | `from cubetools import ...` |
 | `poisson` | `chg2pot` Poisson solver (charge density → potential) | `from poisson import chg2pot` |
-| `qmml_run` | in-process cube `pipeline` + the LAMMPS/CP2K QM/ML driver (`Config`, `run`) | `from qmml_run import ...` |
+| `qmml_run` | the constant-bias LAMMPS/CP2K QM/ML driver (`Config`, `load_config`, `run`) + in-process cube `pipeline` | `from qmml_run import ...` |
 
 Dependencies: `poisson` uses `cubetools`; `qmml_run` uses both. `dataprep` is
 standalone.
@@ -38,9 +38,9 @@ standalone.
       │   n2p2 committee (short-range, non-ES target); ES re-added by mean-field
       │   coupling at run time. Uses the bundled n2p2 tools.
       ▼
- 5  QM/ML run           qmml.py + run.pbs           [example/5_qmmlrun/]
-          constant applied bias as a STEP-FUNCTION potential between the
-          electrodes (or run(Config(...)) from the qmml_run package)
+ 5  QM/ML run           run(load_config(...))       [example/5_qmmlrun/]
+          constant applied bias (step-function potential between the
+          electrodes); qmml.py + input.yaml + run.pbs call qmml_run
 ```
 
 Example scripts for every step are in `example/`, one numbered folder per stage.
@@ -394,21 +394,26 @@ corr.to_file("final.cube")                           # text only when needed
 
 # QM/ML driver (`qmml_run`)
 
-The constant-potential LAMMPS + CP2K cycle loop. The applied bias is a
-**step-function** potential between the electrodes (see
-[Bias profiles](#bias-profiles-step-function-default-and-sigmoid)). LAMMPS and
-CP2K run as subprocesses; every cube operation uses the QMML tools, so no
-compiled cube binaries are needed.
+The constant-bias LAMMPS + CP2K cycle loop. The electrodes are held at a
+**constant applied bias** `fixed_bias_V`: every cycle a bias profile of that
+amplitude — a **step-function** potential between the electrodes by default
+(see [Bias profiles](#bias-profiles-step-function-default-and-sigmoid)) — is
+added to the electrolyte potential handed to CP2K. The bias is never changed
+during the run; the potential difference is only measured and logged
+(`post-SCF diagnostic: del_phi …` in `QMMLoutput.txt`; no feedback). LAMMPS and
+CP2K run as subprocesses; every cube operation runs in-process
+(`qmml_run.pipeline`), so no compiled cube binaries are needed.
 
-### The example script: `example/5_qmmlrun/`
+There is one implementation, `qmml_run.run`. You give it a `Config`, either
+read from a YAML settings file (`load_config`, used by the example) or built in
+Python.
 
-`qmml.py` is the ready-to-run driver: a **constant applied bias** (`fixed_bias_V`,
-no feedback) as a step at `z_step_pos`, chained through short SLURM jobs by
-`run.pbs`. **All settings are in `input.yaml`** — you edit only that file, never
-the script. It calls the pip-installed CLIs (`cube_step`, `cube_add`, `dipc`,
-`chg2pot`, …), found on `PATH`, next to the running Python, or in
-`~/.local/bin` (`pip install --user`) — a job submitted with `--export=none`
-still finds them.
+### The example: `example/5_qmmlrun/`
+
+`qmml.py` is a few lines that call `qmml_run.run(qmml_run.load_config("input.yaml"))`
+and pass its exit code to `run.pbs`, which chains the run through short SLURM
+jobs. **All settings are in `input.yaml`** — you edit only that file, never
+the script.
 
 1. Install QMML into the Python the job uses (see [Install](#install)).
 2. Copy `example/5_qmmlrun/` to your run directory and edit **`input.yaml`**:
@@ -434,9 +439,11 @@ files:
 
 bias:
   fixed_bias_V: 1.0        # CHECK  applied bias (V)
+  bias_profile: step       # step (default) or sigmoid
   anode_z_pos: 14.78       # CHECK  bohr
   cathod_z_pos: 27.42      # CHECK  bohr
-  z_step_pos: null         # null -> midway, (anode_z_pos + cathod_z_pos) / 2
+  z_step_pos: null         # step: null -> midway, (anode_z_pos + cathod_z_pos) / 2
+  steepness: null          # sigmoid only
 
 potential_reading:
   anode_grid: 165          # CHECK  z grid index where the anode plateau is read
@@ -468,6 +475,7 @@ debugging: false
 | `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml.py` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
 | | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
 | `bias` | `fixed_bias_V` | applied bias in volts, constant over the run |
+| | `bias_profile` | `step` (sharp step, default) or `sigmoid` (smooth ramp between the electrodes; needs `steepness`) |
 | | `anode_z_pos`, `cathod_z_pos`, `z_step_pos` | electrode positions; the step sits at `z_step_pos`, or midway if `null` |
 | `potential_reading` | `anode_grid`, `cathode_grid` | z grid indices where the plateau search for each electrode starts |
 | `run` | `max_cycles`, `runstep`, `heatstep` | number of cycles, MD steps per cycle, heating steps (cycle 0) |
@@ -480,36 +488,55 @@ Keys without `# CHECK` have defaults and may be left out. The file is checked
 before anything runs: a missing `CHECK` value, a misspelled key or a wrong type
 (e.g. `runstep: 1e3`) stops `qmml.py` with a message listing every problem.
 
-Each cycle the step profile (built once per run, `bias_step.cube`) is added to
-`MDpot.cube` and handed to CP2K as `pot.cube`; the resulting potential
+Each cycle the bias profile (built once per run, `bias_profile.cube`) is added
+to `MDpot.cube` and handed to CP2K as `pot.cube`; the resulting potential
 difference is only measured and logged to `QMMLoutput.txt`.
+
+**Restarts and job chaining.** Each cycle is split into stages (`heat → qm →
+qmpp → ml → mlpp`) and the next stage is recorded in `qmml.progress.json`, so a
+run started again in the same directory resumes where it stopped (raise
+`max_cycles` to extend a finished run). Before a stage starts, the time left in
+the job (`QMML_DEADLINE`, Unix time, set by `run.pbs`) is checked; if the stage
+probably will not fit, the run stops with exit code **99** and `run.pbs`
+resubmits itself. A stage killed twice in a row stops the chain. A frame whose
+CP2K SCF aborts on the dipole-correction check is retried with gentler mixing
+(`ALPHA` stepped down from `scf.alpha_base`); the bias and the dipole plane are
+never moved.
+
+| exit code | meaning |
+|---|---|
+| 0 | all `max_cycles` done |
+| 99 | stopped before a stage that would not fit in this job; resubmit to continue |
+| 1 | bad setting or a failed step (message in `QMMLoutput.txt` and on stderr) |
 
 ### The package API: `Config` / `run`
 
-`qmml_run.run` is the same constant-bias cycle loop as a library call: the bias
-`fixed_bias_V` is applied as a step (default) or sigmoid profile, is never
-changed during the run, and the potential difference is only measured and
-logged (`post-SCF diagnostic: del_phi …` in `QMMLoutput.txt`; no feedback):
+The example is the package API plus a settings file. The same run from your
+own script, or with the settings built in Python (`Config` fields have the same
+names as the `input.yaml` keys; sections only group them):
 
 ```python
-from qmml_run import Config, run
+from qmml_run import Config, load_config, run
+
+status = run(load_config("input.yaml"))      # 0 = done, 99 = resubmit
 
 cfg = Config(
     mpirun="srun", lmp_executable="...", cp2k_executable="cp2k.popt",
-    fixed_bias_V=1.0,                    # applied bias U (V), constant over the run
-    bias_profile="step",                 # default; "sigmoid" also needs steepness=0.4
-    anode_z_pos=..., cathod_z_pos=...,   # bohr; step midway unless z_step_pos=... is set
+    nnp_model_dir="/path/to/final_model",    # optional: written into 'nnp dir "..."'
+    cp2k_V_file="...", cp2k_e_file="...",
+    fixed_bias_V=1.0,                        # applied bias U (V), constant over the run
+    bias_profile="step",                     # default; "sigmoid" also needs steepness=...
+    anode_z_pos=..., cathod_z_pos=...,       # bohr; step midway unless z_step_pos=... is set
     anode_grid=..., cathode_grid=...,
-    runstep=100, heatstep=30000, savecube=1000, saverestart=100,
-    max_cycles=10000,
+    max_cycles=1000, runstep=100,
 )
-run(cfg)
+status = run(cfg)
 ```
 
-Only the cube post-processing runs in-process (`qmml_run.pipeline`); LAMMPS and
-CP2K stay as subprocesses. A bad bias setting (missing `fixed_bias_V`, unknown
-`bias_profile`, missing positions, or a sigmoid without `steepness`) is rejected
-before the first cycle.
+`run` checks the settings first and raises `qmml_run.QMMLError` listing every
+missing or inconsistent value; a failed CP2K/LAMMPS step also raises
+`QMMLError`. `run(cfg, deadline=...)` takes the job end time directly instead
+of `QMML_DEADLINE`.
 
 You can also call the pipeline directly:
 
