@@ -2,6 +2,7 @@
 # input.yaml -- every setting for qmml.py.  Edit only this file.
 #
 # Run:   sbatch run.pbs          (runs "python qmml.py", which reads input.yaml)
+#        or from Python: qmml_run.run(qmml_run.load_config("input.yaml"))
 #        python qmml.py my.yaml  (use another file name)
 #
 # Units: z positions in bohr, bias in volts.
@@ -28,12 +29,14 @@ files:
   cp2k_V_file: confined-NaClWatCarb-revPBE-D3-V_hartree.cube-v_hartree-1_0.cube   # CHECK
   cp2k_e_file: confined-NaClWatCarb-revPBE-D3-Val_den.cube-ELECTRON_DENSITY-1_0.cube   # CHECK
 
-# ---- applied bias: step-function potential ------------------------------
+# ---- applied bias (constant over the run; no feedback) ------------------
 bias:
-  fixed_bias_V: 1.0        # CHECK  applied bias (V); constant, no feedback
+  fixed_bias_V: 1.0        # CHECK  applied bias (V)
+  bias_profile: step       # step (sharp step, default) or sigmoid (smooth ramp)
   anode_z_pos: 14.78       # CHECK  bohr
   cathod_z_pos: 27.42      # CHECK  bohr
-  z_step_pos: null         # bohr; null -> midway, (anode_z_pos + cathod_z_pos) / 2
+  z_step_pos: null         # step: bohr; null -> midway, (anode_z_pos + cathod_z_pos) / 2
+  steepness: null          # sigmoid only
 
 # ---- reading the potential difference ---------------------------------
 potential_reading:
