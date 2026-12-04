@@ -13,7 +13,7 @@ their own environment. Launch inside a SLURM allocation.
 
 import os
 
-from dataprep import (prepare_jobs_from_data, run_coulomb, decouple_files,
+from qmml.dataprep import (prepare_jobs_from_data, run_coulomb, decouple_files,
                       ProcessLauncher)
 
 # ---- ARCHER2 launcher ------------------------------------------------------
