@@ -6,7 +6,7 @@ that carries its own cell in the `Lattice` header) and the CP2K forces output
 cell argument is needed. Edit the settings and run:  python run_extract.py
 """
 
-from dataprep import extract_dataset
+from qmml.dataprep import extract_dataset
 
 extract_dataset(
     job_dirs="calculator-*",                 # glob (or a list of directories)
