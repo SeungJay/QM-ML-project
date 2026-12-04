@@ -8,17 +8,17 @@ It is a dependency-light (numpy + scipy + pyyaml) reimplementation of an older
 
 ## Packages
 
-The distribution `QMML` installs four independently importable packages:
+`pip install qmml` installs one package, `qmml`, with four subpackages:
 
-| package | what it does | import |
+| subpackage | what it does | import |
 |---|---|---|
-| `dataprep` | AIMD frame selection, DFT extraction, `.data` (RuNNer/n2p2) I/O, CP2K coulomb calc, charge decoupling, n2p2 committee training | `from dataprep import ...` |
-| `cubetools` | Gaussian-cube I/O + arithmetic, step-function / sigmoid bias profiles, dipole correction, planar average | `from cubetools import ...` |
-| `poisson` | `chg2pot` Poisson solver (charge density → potential) | `from poisson import chg2pot` |
-| `qmml_run` | the constant-bias LAMMPS/CP2K QM/ML driver (`Config`, `load_config`, `run`) + in-process cube `pipeline` | `from qmml_run import ...` |
+| `qmml.dataprep` | AIMD frame selection, DFT extraction, `.data` (RuNNer/n2p2) I/O, CP2K coulomb calc, charge decoupling, n2p2 committee training | `from qmml.dataprep import ...` |
+| `qmml.cubetools` | Gaussian-cube I/O + arithmetic, step-function / sigmoid bias profiles, dipole correction, planar average | `from qmml.cubetools import ...` |
+| `qmml.poisson` | `chg2pot` Poisson solver (charge density → potential) | `from qmml.poisson import chg2pot` |
+| `qmml.run` | the constant-bias LAMMPS/CP2K QM/ML driver (`Config`, `load_config`, `run`) + in-process cube `pipeline` | `from qmml.run import ...` |
 
-Dependencies: `poisson` uses `cubetools`; `qmml_run` uses both. `dataprep` is
-standalone.
+Dependencies: `qmml.poisson` uses `qmml.cubetools`; `qmml.run` uses both.
+`qmml.dataprep` is standalone.
 
 ## The full workflow
 
@@ -40,7 +40,7 @@ standalone.
       ▼
  5  QM/ML run           run(load_config(...))       [example/5_qmmlrun/]
           constant applied bias (step-function potential between the
-          electrodes); qmml.py + input.yaml + run.pbs call qmml_run
+          electrodes); run_qmml.py + input.yaml + run.pbs call qmml.run
 ```
 
 Example scripts for every step are in `example/`, one numbered folder per stage.
@@ -52,24 +52,32 @@ script you can adapt.
 ## Install
 
 ```bash
-git clone https://github.com/SeungJay/QM-ML-project.git
-cd QM-ML-project
-pip install .             # installs the Python packages (numpy, scipy, pyyaml pulled in)
+pip install qmml          # from PyPI (numpy, scipy, pyyaml pulled in)
 ```
 
-`pip install .` installs the four Python packages only (`dataprep`, `cubetools`,
-`poisson`, `qmml_run`) and the cube CLIs (`cube_step`, `chg2pot`, `cube_add`, …).
-On a cluster, install into the Python your jobs use (e.g. after
-`module load cray-python`), with `pip install --user .` if you have no venv. The two
-external programs are set up separately (next section); the LAMMPS source lives
-in the cloned repo, so cloning (not just `pip install`) is the intended route.
+This installs the Python package `qmml` and the cube CLIs (`cube_step`,
+`chg2pot`, `cube_add`, …). On a cluster, install into the Python your jobs use
+(e.g. after `module load cray-python`), with `pip install --user qmml` if you
+have no venv.
+
+The example inputs, the pretrained committee model and the LAMMPS source are
+not part of the PyPI package; clone the repository for those (and install from
+the clone if you want to edit the code):
+
+```bash
+git clone https://github.com/SeungJay/QM-ML-project.git
+cd QM-ML-project
+pip install .
+```
+
+The two external programs are set up separately (next section).
 
 Repository layout:
 
 ```
 QM-ML-project/
-├── src/                              Python packages (installed by pip)
-│   ├── dataprep/  cubetools/  poisson/  qmml_run/
+├── src/qmml/                         Python package (installed by pip)
+│   ├── dataprep/  cubetools/  poisson/  run/
 ├── example/                          one folder per stage (1_… to 5_qmmlrun/)
 ├── n2p2-v2.1.3-committee-nnp-extpot/ LAMMPS source — build with its README (`make`)
 ├── pyproject.toml   README.md
@@ -83,7 +91,7 @@ next section).
 QMML orchestrates two external codes; it does **not** bundle them. Install them
 yourself and make them available in your run environment (e.g. `module load`),
 then point the config at the executables (`cmd_cp2k=...`, LAMMPS executable in
-`qmml_run.Config`). Committee training uses the n2p2 tools that come with the
+`qmml.run.Config`). Committee training uses the n2p2 tools that come with the
 bundled LAMMPS build (below) — no extra package.
 
 - **CP2K** — runs the AIMD and the single-point / coulomb DFT. Developed against
@@ -99,13 +107,13 @@ bundled LAMMPS build (below) — no extra package.
     (e.g. `module avail cp2k` / `module load cp2k`).
 
 - **LAMMPS with n2p2 committee + external potential** — runs the MLFF MD in the
-  constant-potential QM/ML loop (`qmml_run`). **Everything needed to install
+  constant-potential QM/ML loop (`qmml.run`). **Everything needed to install
   LAMMPS is in the bundled `n2p2-v2.1.3-committee-nnp-extpot/` folder** — you do
   not install LAMMPS separately. Follow that folder's `README.md`: two `make`
   steps (`src/` builds the n2p2 core; `src/interface/` downloads LAMMPS
   `stable_29Sep2021` + the DFT-CES patch and builds `bin/lmp_mpi`). Requires an
   MPI C++ compiler, GSL and Eigen3. Then point
-  `qmml_run.Config(lmp_executable="…/n2p2-v2.1.3-committee-nnp-extpot/bin/lmp_mpi")`
+  `qmml.run.Config(lmp_executable="…/n2p2-v2.1.3-committee-nnp-extpot/bin/lmp_mpi")`
   at the built binary. The same build also provides the n2p2 **training**
   binaries (`nnp-scaling`, `nnp-train`) used by stage 4 — put its `bin/` on
   `PATH`.
@@ -117,7 +125,7 @@ bundled LAMMPS build (below) — no extra package.
 
 ---
 
-# Data preparation (`dataprep`)
+# Data preparation (`qmml.dataprep`)
 
 All quantities are stored in **atomic units** (positions/cell in Bohr, energy in
 Hartree, forces in Hartree/Bohr), matching the RuNNer/n2p2 `.data` convention.
@@ -130,7 +138,7 @@ Hartree, forces in Hartree/Bohr), matching the RuNNer/n2p2 `.data` convention.
 Launch it inside a SLURM allocation (`example/1_aimd_and_frames/run_aimd.py` is the settings + call):
 
 ```python
-from dataprep import run_aimd, ProcessLauncher
+from qmml.dataprep import run_aimd, ProcessLauncher
 run_aimd("aimd.inp", cmd_cp2k="cp2k.psmp",
          launcher=ProcessLauncher(mode="srun", n_core_task=64))
 ```
@@ -164,7 +172,7 @@ Input: the multi-frame `trajectory-output.xyz` and the per-frame cell trajectory
 its own `Lattice`), plus `frame_index_map.txt`.
 
 ```python
-from dataprep import select_frames
+from qmml.dataprep import select_frames
 
 select_frames("trajectory-output.xyz", "trajectory_inputs",
               cell_file="aimd.cell",           # CP2K per-frame cell (always)
@@ -201,7 +209,7 @@ CP2K in each inside a SLURM allocation. Each job produces `forces-output.xyz`
 `&MOTION/&PRINT/&FORCES`).
 
 ```python
-from dataprep import prepare_singlepoint_jobs
+from qmml.dataprep import prepare_singlepoint_jobs
 prepare_singlepoint_jobs("trajectory_inputs", "step-0.inp",
                          job_prefix="calculator")   # -> calculator-NNN/{coord, step-0.inp}
 ```
@@ -223,7 +231,7 @@ Reads coordinates + the per-frame cell from each job's `trajectory-input.xyz`
 cell travels with every frame, no cell argument is needed.
 
 ```python
-from dataprep import extract_dataset
+from qmml.dataprep import extract_dataset
 
 extract_dataset("calculator-*", out_data="input-SR.data")
 ```
@@ -261,7 +269,7 @@ combine into the coulomb energy/forces (`summary.data`). CP2K treats the electro
 electrostatic grid.
 
 ```python
-from dataprep import prepare_jobs_from_data, run_coulomb, decouple_files, \
+from qmml.dataprep import prepare_jobs_from_data, run_coulomb, decouple_files, \
     ProcessLauncher
 
 # 1. build coulomb job dirs straight from input-SR.data (geometry + cell are in it)
@@ -301,7 +309,7 @@ from its `learning-curve.out`, and assembles the `committee/nnp-data-1..N/`
 layout LAMMPS expects.
 
 ```python
-from dataprep import train_committee, ProcessLauncher
+from qmml.dataprep import train_committee, ProcessLauncher
 
 train_committee(
     "input-SR-QMML.data", "input.nn", out_dir="committee",
@@ -315,7 +323,7 @@ train_committee(
 `input.nn` is the n2p2 template (`{n_elements}/{elements}/{seed}/{n_epoch}` are
 filled per member; keep `write_weights_epoch 1`). Only the bundled n2p2 binaries
 are used (on `PATH`); there is no external Python dependency. The resulting
-`committee/` is what `qmml_run` loads at run time via `pair_style nnp dir …` in
+`committee/` is what `qmml.run` loads at run time via `pair_style nnp dir …` in
 the LAMMPS input. It is resumable — members already trained are skipped. See
 `example/4_train_committee/`.
 
@@ -326,12 +334,12 @@ settings at the top of each and run with `python`.
 
 ---
 
-# Cube tools (`cubetools`, `poisson`)
+# Cube tools (`qmml.cubetools`, `qmml.poisson`)
 
 ```python
-from cubetools import Cube, add, subtract, multiply, \
+from qmml.cubetools import Cube, add, subtract, multiply, \
     stepfunction_profile, sigmoid_profile, dipole_correction, planar_average
-from poisson import chg2pot
+from qmml.poisson import chg2pot
 
 chg = Cube.from_file("chgden.cube")    # Cube with .data as an (n0,n1,n2) ndarray
 pot = chg2pot(chg)                      # Poisson solve: density -> potential
@@ -392,7 +400,7 @@ corr.to_file("final.cube")                           # text only when needed
 
 ---
 
-# QM/ML driver (`qmml_run`)
+# QM/ML driver (`qmml.run`)
 
 The constant-bias LAMMPS + CP2K cycle loop. The electrodes are held at a
 **constant applied bias** `fixed_bias_V`: every cycle a bias profile of that
@@ -402,15 +410,15 @@ added to the electrolyte potential handed to CP2K. The bias is never changed
 during the run; the potential difference is only measured and logged
 (`post-SCF diagnostic: del_phi …` in `QMMLoutput.txt`; no feedback). LAMMPS and
 CP2K run as subprocesses; every cube operation runs in-process
-(`qmml_run.pipeline`), so no compiled cube binaries are needed.
+(`qmml.run.pipeline`), so no compiled cube binaries are needed.
 
-There is one implementation, `qmml_run.run`. You give it a `Config`, either
+There is one implementation, `qmml.run.run`. You give it a `Config`, either
 read from a YAML settings file (`load_config`, used by the example) or built in
 Python.
 
 ### The example: `example/5_qmmlrun/`
 
-`qmml.py` is a few lines that call `qmml_run.run(qmml_run.load_config("input.yaml"))`
+`run_qmml.py` is a few lines that call `qmml.run.run(qmml.run.load_config("input.yaml"))`
 and pass its exit code to `run.pbs`, which chains the run through short SLURM
 jobs. **All settings are in `input.yaml`** — you edit only that file, never
 the script.
@@ -419,8 +427,8 @@ the script.
 2. Copy `example/5_qmmlrun/` to your run directory and edit **`input.yaml`**:
    fill in every value marked `# CHECK` (they have no default).
 3. Adapt the `#SBATCH` lines and module loads in `run.pbs`, then `sbatch run.pbs`.
-   (`run.pbs` runs `python qmml.py`, which reads `./input.yaml`; to use another
-   file, run `python qmml.py my.yaml`.)
+   (`run.pbs` runs `python run_qmml.py`, which reads `./input.yaml`; to use another
+   file, run `python run_qmml.py my.yaml`.)
 
 `input.yaml` (units: z in bohr, bias in volts):
 
@@ -472,7 +480,7 @@ debugging: false
 | section | key | meaning |
 |---|---|---|
 | `programs` | `lmp_executable`, `cp2k_executable` | LAMMPS (bundled n2p2 build) and CP2K binaries; `mpirun` is the launcher |
-| `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml_run` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
+| `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml.run` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
 | | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
 | `bias` | `fixed_bias_V` | applied bias in volts, constant over the run |
 | | `bias_profile` | `step` (sharp step, default) or `sigmoid` (smooth ramp between the electrodes; needs `steepness`) |
@@ -516,7 +524,7 @@ own script, or with the settings built in Python (`Config` fields have the same
 names as the `input.yaml` keys; sections only group them):
 
 ```python
-from qmml_run import Config, load_config, run
+from qmml.run import Config, load_config, run
 
 status = run(load_config("input.yaml"))      # 0 = done, 99 = resubmit
 
@@ -533,7 +541,7 @@ cfg = Config(
 status = run(cfg)
 ```
 
-`run` checks the settings first and raises `qmml_run.QMMLError` listing every
+`run` checks the settings first and raises `qmml.run.QMMLError` listing every
 missing or inconsistent value; a failed CP2K/LAMMPS step also raises
 `QMMLError`. `run(cfg, deadline=...)` takes the job end time directly instead
 of `QMML_DEADLINE`.
@@ -541,7 +549,7 @@ of `QMML_DEADLINE`.
 You can also call the pipeline directly:
 
 ```python
-from qmml_run import pipeline as cube
+from qmml.run import pipeline as cube
 cube.cube_multi("v_hartree.cube", 2)   # -> multiplied.cube
 cube.dipc("MDrho.cube", 3, 10)         # -> dipc.cube
 cube.chg2pot("dipc.cube", 3)           # -> pot.cube

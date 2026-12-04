@@ -3,24 +3,32 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "QMML"
-version = "1.0.0"
-description = "QM/ML electrochemistry toolkit: DFT data prep (dataprep), cube tools (cubetools), Poisson solver (poisson), and the LAMMPS+CP2K driver (qmml_run)"
+name = "qmml"
+version = "1.1.0"
+description = "Constant-potential QM/ML simulations of electrochemical interfaces: DFT training-data preparation, cube tools, Poisson solver and the LAMMPS+CP2K driver"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-authors = [{ name = "Jay" }]
+authors = [
+    { name = "Seung-Jae Shin" },
+    { name = "Hwayeon Kim" },
+    { name = "Kara D. Fong" },
+    { name = "Aron Walsh" },
+]
 keywords = [
     "molecular-dynamics", "machine-learning-potential", "neural-network-potential",
     "n2p2", "cp2k", "lammps", "electrochemistry", "dft", "constant-potential",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Physics",
 ]
@@ -34,17 +42,18 @@ dependencies = [
 Homepage = "https://github.com/SeungJay/QM-ML-project"
 Repository = "https://github.com/SeungJay/QM-ML-project"
 Issues = "https://github.com/SeungJay/QM-ML-project/issues"
+Preprint = "https://doi.org/10.26434/chemrxiv-2025-x4s5b"
 
 [project.scripts]
-chg2pot = "poisson.cli:chg2pot_main"
-cube_add = "cubetools.cli:cube_add_main"
-cube_sub = "cubetools.cli:cube_sub_main"
-cube_multi = "cubetools.cli:cube_multi_main"
-cube_sigmoid = "cubetools.cli:cube_sigmoid_main"
-cube_step = "cubetools.cli:cube_step_main"
-cube_avg = "cubetools.cli:cube_avg_main"
-dipc = "cubetools.cli:dipc_main"
+chg2pot = "qmml.poisson.cli:chg2pot_main"
+cube_add = "qmml.cubetools.cli:cube_add_main"
+cube_sub = "qmml.cubetools.cli:cube_sub_main"
+cube_multi = "qmml.cubetools.cli:cube_multi_main"
+cube_sigmoid = "qmml.cubetools.cli:cube_sigmoid_main"
+cube_step = "qmml.cubetools.cli:cube_step_main"
+cube_avg = "qmml.cubetools.cli:cube_avg_main"
+dipc = "qmml.cubetools.cli:dipc_main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["cubetools", "poisson", "qmml_run", "dataprep"]
+packages = ["qmml", "qmml.cubetools", "qmml.poisson", "qmml.run", "qmml.dataprep"]

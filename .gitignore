@@ -15,7 +15,7 @@ env/
 .DS_Store
 *.swp
 
-# Simulation run outputs (qmml.py)
+# Simulation run outputs (run_qmml.py)
 summary/
 QMMLoutput.txt
 temp.output

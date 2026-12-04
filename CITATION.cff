@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite the preprint below."
 title: "Multiscale QM/ML simulations of electrochemical interfaces at constant potential"
 type: software
-version: 1.0.0
+version: 1.1.0
 authors:
   - name: Seung-Jae Shin
   - name: Hwayeon Kim
