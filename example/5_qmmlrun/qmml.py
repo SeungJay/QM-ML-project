@@ -1,26 +1,24 @@
 """
-qmml.py -- constant-bias QM/ML run (CP2K + LAMMPS) with the qmml_run package.
+qmml.py -- constant-bias QM/ML run (CP2K electrodes + LAMMPS/MLFF electrolyte).
 
-ALL SETTINGS LIVE IN input.yaml -- you do not need to edit this script.
-Fill in the values marked CHECK there, then submit run.pbs.
+Runs qmml_run.run() with the settings in input.yaml. The electrodes are held at
+the constant applied bias U = bias.fixed_bias_V for the whole run; the potential
+difference is only measured and logged (no feedback).
 
-    python qmml.py              # reads ./input.yaml
-    python qmml.py my.yaml      # reads another settings file
+    python qmml.py              # settings from ./input.yaml
+    python qmml.py my.yaml      # settings from another file
 
-The settings file is checked before anything runs: a missing CHECK value, an
-unknown key (typo) or a wrong type stops the run with a message saying which.
+Edit only input.yaml (values marked CHECK have no default); the file is checked
+before anything runs. Output: QMMLoutput.txt (log) and summary/ (trajectories,
+planar-averaged potentials, cubes, restarts). Progress is kept in
+qmml.progress.json, so running again in the same folder resumes the run.
 
-Exit codes (used by run.pbs):
+Exit codes (run.pbs resubmits on 99):
     0   all cycles done
-    99  stopped before a stage that would not fit in this job (QMML_DEADLINE);
-        run.pbs resubmits and the next job resumes from qmml.progress.json
-    1   bad setting or a failed step (see QMMLoutput.txt)
+    99  the next stage would not finish before QMML_DEADLINE; run again to resume
+    1   bad setting or failed step (see QMMLoutput.txt)
 
-Requires the QMML package for this Python ('pip install --user .' in the repo).
-The same run from your own script:
-
-    from qmml_run import load_config, run
-    status = run(load_config("input.yaml"))
+Needs the QMML package installed for this Python (pip install . in the repo).
 """
 
 import sys
