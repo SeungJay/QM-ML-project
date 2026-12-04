@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use this software, please cite it and the article below."
+message: "If you use this software, please cite the preprint below."
 title: "Multiscale QM/ML simulations of electrochemical interfaces at constant potential"
 type: software
 version: 1.0.0
@@ -15,6 +15,10 @@ preferred-citation:
   title: "Constant Potential Electrochemistry with Multiscale Quantum Mechanical / Machine Learning Simulations"
   authors:
     - name: Seung-Jae Shin
-    - name: Hwayeon Kim
     - name: Kara D. Fong
     - name: Aron Walsh
+  journal: ChemRxiv
+  doi: 10.26434/chemrxiv-2025-x4s5b
+  url: "https://chemrxiv.org/doi/abs/10.26434/chemrxiv-2025-x4s5b"
+  year: 2025
+  month: 10
