@@ -472,7 +472,7 @@ debugging: false
 | section | key | meaning |
 |---|---|---|
 | `programs` | `lmp_executable`, `cp2k_executable` | LAMMPS (bundled n2p2 build) and CP2K binaries; `mpirun` is the launcher |
-| `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml.py` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
+| `files` | `nnp_model_dir` | committee NNP model folder (holds `nnp-data-1`, `nnp-data-2`, …), e.g. the repo's `example/4_train_committee/pretrained_model/final_model` or your own `committee/`; relative paths are taken from the folder of `input.yaml`. `qmml_run` writes it into the `nnp dir "…"` of `lammpsInput`, so `base.in.lammps` needs no editing |
 | | `cp2k_V_file`, `cp2k_e_file` | Hartree-potential and electron-density cubes CP2K writes (named after the CP2K `PROJECT`) |
 | `bias` | `fixed_bias_V` | applied bias in volts, constant over the run |
 | | `bias_profile` | `step` (sharp step, default) or `sigmoid` (smooth ramp between the electrodes; needs `steepness`) |
@@ -486,7 +486,7 @@ debugging: false
 
 Keys without `# CHECK` have defaults and may be left out. The file is checked
 before anything runs: a missing `CHECK` value, a misspelled key or a wrong type
-(e.g. `runstep: 1e3`) stops `qmml.py` with a message listing every problem.
+(e.g. `runstep: 1e3`) stops the run with a message listing every problem.
 
 Each cycle the bias profile (built once per run, `bias_profile.cube`) is added
 to `MDpot.cube` and handed to CP2K as `pot.cube`; the resulting potential
