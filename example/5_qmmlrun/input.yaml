@@ -1,9 +1,9 @@
 # ======================================================================
-# input.yaml -- every setting for qmml.py.  Edit only this file.
+# input.yaml -- every setting for run_qmml.py.  Edit only this file.
 #
-# Run:   sbatch run.pbs          (runs "python qmml.py", which reads input.yaml)
-#        or from Python: qmml_run.run(qmml_run.load_config("input.yaml"))
-#        python qmml.py my.yaml  (use another file name)
+# Run:   sbatch run.pbs          (runs "python run_qmml.py", which reads input.yaml)
+#        or from Python: qmml.run.run(qmml.run.load_config("input.yaml"))
+#        python run_qmml.py my.yaml  (use another file name)
 #
 # Units: z positions in bohr, bias in volts.
 # Values marked CHECK must be set for your system (they have no default);
