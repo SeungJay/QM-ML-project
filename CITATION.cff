@@ -3,11 +3,18 @@ message: "If you use this software, please cite it and the article below."
 title: "Multiscale QM/ML simulations of electrochemical interfaces at constant potential"
 type: software
 version: 1.0.0
-authors: Seung-Jae Shin, Hwayeon Kim, Kara D. Fong, Aron Walsh
+authors:
+  - name: Seung-Jae Shin
+  - name: Hwayeon Kim
+  - name: Kara D. Fong
+  - name: Aron Walsh
 repository-code: "https://github.com/SeungJay/QM-ML-project"
 license: MIT
 preferred-citation:
   type: article
   title: "Constant Potential Electrochemistry with Multiscale Quantum Mechanical / Machine Learning Simulations"
-  authors: Seung-Jae Shin, Hwayeon Kim, Kara D. Fong, Aron Walsh
-
+  authors:
+    - name: Seung-Jae Shin
+    - name: Hwayeon Kim
+    - name: Kara D. Fong
+    - name: Aron Walsh
